@@ -207,7 +207,7 @@
         </div>
       </div>
     </section>
-  <section id="cadWorkspace" class="mt-6 hidden grid-cols-1 gap-4 text-left lg:grid-cols-12">
+  <section id="cadWorkspace" class="mt-4 grid grid-cols-1 gap-4 text-left lg:grid-cols-12">
   <div class="overflow-hidden rounded-2xl border border-black/10 bg-[#14171c] text-white lg:col-span-7">
     <div class="flex items-center justify-between border-b border-white/10 px-4 py-2.5 text-xs">
       <span class="font-mono text-zinc-300">Viewport · Drag Orbit / Wheel Zoom</span>
@@ -273,7 +273,7 @@
 
   <!-- 푸터 -->
   <footer class="border-t border-black/5 bg-apple-surface py-6 text-center text-[12px] text-apple-muted">
-    <p>Hyeon Personal Workspace · API 미사용 / 본인 전용 로컬 브리지 UI 시안</p>
+    <p>Hyeon 3D View · Browser Three.js / PDF.js + Gemini API</p>
   </footer>
 
   <!-- 상태 확인 모달 -->
@@ -775,22 +775,36 @@ if (host && section) {
   const main = document.querySelector("main");
   if (!cad || !main) return;
 
-  const showOnly3D = () => {
+  const activate3DOnly = () => {
     Array.from(main.children).forEach((el) => {
       if (el.tagName === "SCRIPT") return;
-      const isCad = el === cad;
-      el.classList.toggle("hidden", !isCad);
+      el.classList.toggle("hidden", el !== cad);
     });
     cad.classList.remove("hidden");
     cad.classList.add("grid");
     window.dispatchEvent(new Event("resize"));
   };
 
-  document.querySelector('[data-tab="view3d"]')?.addEventListener("click", showOnly3D);
+  // 헤더 로고 클릭 시 채팅/워크스페이스 전환 차단
+  const header = document.querySelector("header");
+  if (header) {
+    header.addEventListener("click", (e) => {
+      const target = e.target.closest("a, button");
+      if (!target) return;
+      if (!target.dataset.tab) {
+        e.preventDefault();
+        e.stopPropagation();
+        activate3DOnly();
+      }
+    }, true);
+  }
+
+  document.querySelector('[data-tab="view3d"]')?.addEventListener("click", activate3DOnly);
+
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", showOnly3D, { once: true });
+    document.addEventListener("DOMContentLoaded", () => setTimeout(activate3DOnly, 0), { once: true });
   } else {
-    showOnly3D();
+    setTimeout(activate3DOnly, 0);
   }
 })();
 </script>
