@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hyeon — 개인 자동화 워크스페이스</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter & Noto Sans KR -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+KR:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Inter"', '"Noto Sans KR"', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+            mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace']
+          },
+          colors: {
+            apple: {
+              bg: '#ffffff',
+              surface: '#f5f5f7',
+              text: '#1d1d1f',
+              muted: '#6e6e73',
+              blue: '#0071e3',
+              blueHover: '#0077ed',
+              border: '#d2d2d7'
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    /* 부드러운 스크롤 및 애플 특유의 선명한 텍스트 렌더링 */
+    html {
+      scroll-behavior: smooth;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    body {
+      background-color: #ffffff;
+      color: #1d1d1f;
+    }
+    /* 상단 네비게이션 유리 효과 */
+    .glass-nav {
+      background-color: rgba(255, 255, 255, 0.82);
+      backdrop-filter: saturate(180%) blur(20px);
+      -webkit-backdrop-filter: saturate(180%) blur(20px);
+    }
+    /* 탭 전환 애니메이션 */
+    .fade-in {
+      animation: fadeInUp 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @keyframes fadeInUp {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+  </style>
+</head>
+<body class="font-sans antialiased selection:bg-blue-100 selection:text-blue-900">
+
+  <!-- 1. 상단 네비게이션 바 -->
+  <header class="glass-nav sticky top-0 z-50 border-b border-black/5">
+    <div class="mx-auto flex h-12 max-w-[1024px] items-center justify-between px-4 sm:px-6">
+      <!-- 왼쪽: 그림판으로 서툴게 쓴 듯한 "Hyeon" 로고 SVG -->
+      <button
+        id="logoBtn"
+        type="button"
+        title="홈으로 이동"
+        class="group flex items-center rounded-md p-1 transition-transform active:scale-95"
+      >
+        <svg
+          width="74"
+          height="26"
+          viewBox="0 0 110 38"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          class="transition-opacity group-hover:opacity-70"
+          aria-label="Hyeon"
+        >
+          <!-- H -->
+          <path d="M9 8 L10.5 29" stroke="#1d1d1f" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M23 6.5 L21.5 28" stroke="#1d1d1f" stroke-width="2.9" stroke-linecap="round"/>
+          <path d="M8.5 18.5 Q15.5 16.5 23.5 18" stroke="#1d1d1f" stroke-width="3.0" stroke-linecap="round"/>
+          <!-- y -->
+          <path d="M31.5 15 L36.5 24" stroke="#1d1d1f" stroke-width="2.7" stroke-linecap="round"/>
+          <path d="M43 13.5 C40 20 35 28 31 34" stroke="#1d1d1f" stroke-width="2.9" stroke-linecap="round"/>
+          <!-- e -->
+          <path d="M49 21 Q58 20.5 60 17 C61 13.5 52 12.5 49.5 18 C47.5 23 53 27.5 60.5 25" stroke="#1d1d1f" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <!-- o -->
+          <path d="M68 17.5 C64.5 21 67 27.5 73 26.5 C78.5 25.5 79 18 73.5 15.5 C70.5 14.5 67 16.5 68 19" stroke="#1d1d1f" stroke-width="2.8" stroke-linecap="round"/>
+          <!-- n -->
+          <path d="M85.5 15.5 L84.5 27" stroke="#1d1d1f" stroke-width="2.9" stroke-linecap="round"/>
+          <path d="M85 18.5 C88 13.5 96.5 13.5 97 20.5 L96.2 27.5" stroke="#1d1d1f" stroke-width="2.8" stroke-linecap="round"/>
+        </svg>
+      </button>
+
+      <!-- 가운데: 메뉴 3개 -->
+      <nav class="flex items-center gap-5 sm:gap-9" aria-label="주요 메뉴">
+        <button
+          data-tab="aveva"
+          class="nav-item relative py-1 text-[12px] font-medium tracking-tight text-apple-text/80 transition-colors hover:text-apple-text sm:text-[13px]"
+        >
+          AVEVA Marine
+        </button>
+        <button
+          data-tab="youtube"
+          class="nav-item relative py-1 text-[12px] font-medium tracking-tight text-apple-text/80 transition-colors hover:text-apple-text sm:text-[13px]"
+        >
+          Youtube
+        </button>
+        <button
+          data-tab="smartstore"
+          class="nav-item relative py-1 text-[12px] font-medium tracking-tight text-apple-text/80 transition-colors hover:text-apple-text sm:text-[13px]"
+        >
+          NaverSmartStore
+        </button>
+      </nav>
+
+      <!-- 오른쪽: 검색 아이콘 -->
+      <div class="flex items-center justify-end w-[74px]">
+        <button
+          id="searchToggleBtn"
+          type="button"
+          title="빠른 명령 검색"
+          class="rounded-full p-1.5 text-apple-text/80 transition-colors hover:bg-black/5 hover:text-apple-text"
+        >
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="m20 20-3.5-3.5"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- 토글형 빠른 검색 바 -->
+    <div id="searchBar" class="hidden border-t border-black/5 bg-white/95 px-4 py-2.5">
+      <div class="mx-auto flex max-w-[600px] items-center gap-2 rounded-full border border-apple-border bg-apple-surface px-4 py-1.5">
+        <svg class="h-4 w-4 text-apple-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <circle cx="11" cy="11" r="7"></circle>
+          <path d="m20 20-3.5-3.5"></path>
+        </svg>
+        <input
+          id="quickSearchInput"
+          type="text"
+          placeholder="실행할 명령이나 파이프라인 검색 (예: ONLYMENAVIS, shorts, sourcing)..."
+          class="w-full bg-transparent text-xs text-apple-text placeholder:text-apple-muted focus:outline-none sm:text-sm"
+        />
+        <button id="searchCloseBtn" type="button" class="text-xs text-apple-muted hover:text-apple-text">닫기</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 2. 상단 안내 리본 (애플 스타일 #f5f5f7) -->
+  <div class="bg-apple-surface border-b border-black/5 px-4 py-2.5 text-center">
+    <p class="text-[12px] text-apple-text sm:text-[13px]">
+      <span class="font-mono text-[11px] sm:text-[12px]">C:\CLAUDE</span> 로컬 브리지 연결 대기 중 · 개인 전용 워크스페이스.
+      <button id="statusLinkBtn" type="button" class="ml-1 font-medium text-apple-blue hover:underline">
+        상태 확인 &gt;
+      </button>
+    </p>
+  </div>
+
+  <!-- 3. 메인 히어로 섹션 -->
+  <main class="mx-auto max-w-[1024px] px-4 pb-20 pt-12 text-center sm:px-6 sm:pt-16">
+    <!-- 동적 타이틀 / 서브타이틀 -->
+    <div id="heroHeader" class="fade-in">
+      <h1 id="heroTitle" class="text-4xl font-semibold tracking-tight text-apple-text sm:text-6xl">
+        Hyeon Workspace
+      </h1>
+      <p id="heroSubtitle" class="mx-auto mt-3 max-w-xl text-lg font-normal text-apple-text/80 sm:mt-4 sm:text-2xl">
+        역대 가장 효율적인 개인 자동화 라인업.
+      </p>
+
+      <!-- 애플 스타일 알약 버튼 2개 -->
+      <div class="mt-6 flex flex-wrap items-center justify-center gap-3.5 sm:mt-7">
+        <button
+          id="primaryActionBtn"
+          type="button"
+          class="rounded-full bg-apple-blue px-6 py-2.5 text-[14px] font-medium text-white transition-colors hover:bg-apple-blueHover active:scale-95 sm:text-[15px]"
+        >
+          워크스페이스 열기
+        </button>
+        <button
+          id="secondaryActionBtn"
+          type="button"
+          class="rounded-full border border-apple-blue bg-white px-6 py-2.5 text-[14px] font-medium text-apple-blue transition-colors hover:bg-blue-50 active:scale-95 sm:text-[15px]"
+        >
+          설정 보기
+        </button>
+      </div>
+    </div>
+
+    <!-- 4. 히어로 하단: 인터랙티브 미니 콘솔 / 디바이스 쇼케이스 -->
+    <section class="mt-10 sm:mt-14">
+      <div class="mx-auto max-w-[860px] overflow-hidden rounded-[24px] border border-black/10 bg-apple-surface shadow-[0_24px_60px_-20px_rgba(0,0,0,0.12)]">
+        <!-- 창 상단 바 -->
+        <div class="flex items-center justify-between border-b border-black/5 bg-white/80 px-4 py-3 sm:px-6">
+          <div class="flex items-center gap-2">
+            <span class="h-3 w-3 rounded-full bg-[#ff5f57]"></span>
+            <span class="h-3 w-3 rounded-full bg-[#febc2e]"></span>
+            <span class="h-3 w-3 rounded-full bg-[#28c840]"></span>
+            <span id="consolePathLabel" class="ml-2 font-mono text-[11px] text-apple-muted sm:text-xs">
+              C:\CLAUDE\workspace
+            </span>
+          </div>
+          <span id="consoleBadge" class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 border border-emerald-200/70">
+            로컬 브리지 대기
+          </span>
+        </div>
+
+        <!-- 콘솔 본문 -->
+        <div class="p-4 text-left sm:p-6">
+          <!-- 상단 상태 카드 3개 -->
+          <div id="statusCards" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <!-- JS로 렌더링 -->
+          </div>
+
+          <!-- 로그 출력 영역 -->
+          <div class="mt-4 overflow-hidden rounded-2xl border border-black/5 bg-[#1d1d1f] p-4 text-white">
+            <div class="mb-2 flex items-center justify-between border-b border-white/10 pb-2">
+              <span class="font-mono text-[11px] text-zinc-400">실시간 실행 로그 (시뮬레이션)</span>
+              <button id="clearLogBtn" type="button" class="text-[11px] text-zinc-400 hover:text-white">지우기</button>
+            </div>
+            <div id="consoleLog" class="h-44 space-y-1.5 overflow-y-auto font-mono text-[12px] leading-relaxed text-zinc-200">
+              <!-- JS로 로그 추가 -->
+            </div>
+          </div>
+
+          <!-- 프롬프트 입력 바 -->
+          <form id="promptForm" class="mt-4 flex flex-col gap-2 sm:flex-row">
+            <input
+              id="promptInput"
+              type="text"
+              placeholder="클로드 코드에 보낼 작업을 입력하세요..."
+              class="w-full flex-1 rounded-full border border-apple-border bg-white px-5 py-2.5 text-[13px] text-apple-text placeholder:text-apple-muted focus:border-apple-blue focus:outline-none sm:text-[14px]"
+            />
+            <button
+              type="submit"
+              class="rounded-full bg-apple-blue px-6 py-2.5 text-[13px] font-medium text-white transition-colors hover:bg-apple-blueHover active:scale-95 sm:text-[14px]"
+            >
+              실행
+            </button>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 푸터 -->
+  <footer class="border-t border-black/5 bg-apple-surface py-6 text-center text-[12px] text-apple-muted">
+    <p>Hyeon Personal Workspace · API 미사용 / 본인 전용 로컬 브리지 UI 시안</p>
+  </footer>
+
+  <!-- 상태 확인 모달 -->
+  <div id="statusModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/30 p-4 backdrop-blur-xs">
+    <div class="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-black/5">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-semibold text-apple-text">로컬 브리지 상태</h2>
+        <button id="closeModalBtn" type="button" class="rounded-full p-1 text-apple-muted hover:bg-apple-surface hover:text-apple-text">✕</button>
+      </div>
+      <div class="mt-4 space-y-2.5 text-[13px]">
+        <div class="flex items-center justify-between rounded-xl bg-apple-surface px-3.5 py-2.5">
+          <span class="text-apple-muted">작업 루트 경로</span>
+          <span class="font-mono font-medium text-apple-text">C:\CLAUDE</span>
+        </div>
+        <div class="flex items-center justify-between rounded-xl bg-apple-surface px-3.5 py-2.5">
+          <span class="text-apple-muted">Claude API 키</span>
+          <span class="font-medium text-emerald-700">미사용 (구독 CLI 연동)</span>
+        </div>
+        <div class="flex items-center justify-between rounded-xl bg-apple-surface px-3.5 py-2.5">
+          <span class="text-apple-muted">접근 권한</span>
+          <span class="font-medium text-apple-text">본인 전용 (로컬 시안 모드)</span>
+        </div>
+      </div>
+      <div class="mt-5 flex justify-end">
+        <button id="confirmModalBtn" type="button" class="rounded-full bg-apple-blue px-5 py-2 text-[13px] font-medium text-white hover:bg-apple-blueHover">
+          확인
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // 각 탭별 워크스페이스 데이터
+    const WORKSPACES = {
+      home: {
+        title: 'Hyeon Workspace',
+        subtitle: '역대 가장 효율적인 개인 자동화 라인업.',
+        primaryBtn: '워크스페이스 열기',
+        secondaryBtn: '설정 보기',
+        path: 'C:\\CLAUDE\\workspace',
+        badge: '로컬 브리지 대기',
+        placeholder: '예: KUTEI_HULL_MODEL 최신 익스포트 상태 확인해줘',
+        cards: [
+          { label: 'AVEVA Marine', value: 'OH12.1.SP5', sub: 'Navisworks 자동 익스포트' },
+          { label: 'Youtube', value: 'shorts_bot', sub: '쇼츠 자동 생성 파이프라인' },
+          { label: 'NaverSmartStore', value: 'auto_sourcing', sub: '상품 소싱 · 엑셀 등록' }
+        ],
+        initialLogs: [
+          '[SYSTEM] Hyeon Workspace UI 초기화 완료',
+          '[BRIDGE] C:\\CLAUDE 로컬 연결 대기 중 (시뮬레이션 모드)',
+          '[INFO] 상단 메뉴에서 AVEVA Marine / Youtube / NaverSmartStore를 선택하세요.'
+        ],
+        mockReply: (q) => `[CLAUDE] 요청 수신: "${q}" → 로컬 브리지 연결 시 C:\\CLAUDE 환경에서 실행됩니다.`
+      },
+      aveva: {
+        title: 'AVEVA Marine',
+        subtitle: 'OH12.1.SP5 · E3D 3.1 자동화 및 Navisworks 배치 익스포트.',
+        primaryBtn: '익스포트 실행',
+        secondaryBtn: '로그 확인',
+        path: 'C:\\CLAUDE\\aveva_marine',
+        badge: 'E3D / AM 준비됨',
+        placeholder: '예: ONLYMENAVIS, ONLYMEATT 배치 익스포트 스크립트 점검해줘',
+        cards: [
+          { label: 'ONLYMENAVIS', value: '대기 중', sub: 'NWD / RVM 배치 익스포트' },
+          { label: 'ONLYMEATT', value: '대기 중', sub: '속성 데이터 추출 자동화' },
+          { label: 'KUTEI_HULL_MODEL', value: '정상', sub: 'OH12.1.SP5 모델 검증' }
+        ],
+        initialLogs: [
+          '[AVEVA] 환경 로드: OH12.1.SP5 / E3D 3.1',
+          '[CHECK] ONLYMENAVIS, ONLYMEATT 매크로 경로 확인 완료',
+          '[READY] KUTEI_HULL_MODEL 작업 대기 중...'
+        ],
+        mockReply: (q) => `[AVEVA-AGENT] "${q}" → PML/배치 스크립트 검증 시뮬레이션을 완료했습니다.`
+      },
+      youtube: {
+        title: 'Youtube',
+        subtitle: 'shorts_bot 기반 쇼츠 기획 · 합성 · 렌더링 자동화.',
+        primaryBtn: '쇼츠 생성',
+        secondaryBtn: '렌더 로그',
+        path: 'C:\\CLAUDE\\shorts_bot',
+        badge: '파이프라인 대기',
+        placeholder: '예: 오늘 올라갈 쇼츠 주제 3개 뽑고 make_short_natural.py 돌려줘',
+        cards: [
+          { label: '스크립트', value: 'make_short_natural.py', sub: '자연어 대본 + TTS 연동' },
+          { label: '렌더 상태', value: '유휴', sub: 'FFmpeg 파이프라인 준비' },
+          { label: '예약 큐', value: '0건', sub: '대기 중인 영상 없음' }
+        ],
+        initialLogs: [
+          '[YOUTUBE] shorts_bot 디렉터리 연결됨',
+          '[CHECK] make_short_natural.py 모듈 로드 완료',
+          '[READY] 주제를 입력하면 쇼츠 제작 시뮬레이션을 시작합니다.'
+        ],
+        mockReply: (q) => `[YOUTUBE-BOT] 주제 "${q}" → 대본 초안 및 렌더링 큐 등록(시뮬레이션) 완료.`
+      },
+      smartstore: {
+        title: 'NaverSmartStore',
+        subtitle: 'auto_sourcing.py · export_naver_xlsx.py 소싱 및 등록 자동화.',
+        primaryBtn: '소싱 시작',
+        secondaryBtn: '엑셀 미리보기',
+        path: 'C:\\CLAUDE\\smartstore',
+        badge: '소싱 엔진 대기',
+        placeholder: '예: 키워드 소싱 실행 후 export_naver_xlsx.py로 파일 만들어줘',
+        cards: [
+          { label: '소싱 엔진', value: 'auto_sourcing.py', sub: '키워드 · 마진 필터링' },
+          { label: '등록 변환', value: 'export_naver_xlsx.py', sub: '네이버 일괄등록 양식' },
+          { label: '최근 내보내기', value: '오늘 0건', sub: '대기 중인 XLSX 없음' }
+        ],
+        initialLogs: [
+          '[STORE] auto_sourcing.py 준비 완료',
+          '[STORE] export_naver_xlsx.py 템플릿 검증 통과',
+          '[READY] 소싱할 키워드나 명령을 입력하세요.'
+        ],
+        mockReply: (q) => `[STORE-BOT] "${q}" → 상품 필터링 및 네이버 등록용 XLSX 생성 시뮬레이션 완료.`
+      }
+    };
+
+    let currentTab = 'home';
+
+    // DOM 참조
+    const heroHeader = document.getElementById('heroHeader');
+    const heroTitle = document.getElementById('heroTitle');
+    const heroSubtitle = document.getElementById('heroSubtitle');
+    const primaryActionBtn = document.getElementById('primaryActionBtn');
+    const secondaryActionBtn = document.getElementById('secondaryActionBtn');
+    const consolePathLabel = document.getElementById('consolePathLabel');
+    const consoleBadge = document.getElementById('consoleBadge');
+    const statusCards = document.getElementById('statusCards');
+    const consoleLog = document.getElementById('consoleLog');
+    const promptInput = document.getElementById('promptInput');
+    const promptForm = document.getElementById('promptForm');
+    const navButtons = document.querySelectorAll('.nav-item');
+    const logoBtn = document.getElementById('logoBtn');
+    const clearLogBtn = document.getElementById('clearLogBtn');
+    const searchToggleBtn = document.getElementById('searchToggleBtn');
+    const searchBar = document.getElementById('searchBar');
+    const searchCloseBtn = document.getElementById('searchCloseBtn');
+    const quickSearchInput = document.getElementById('quickSearchInput');
+    const statusLinkBtn = document.getElementById('statusLinkBtn');
+    const statusModal = document.getElementById('statusModal');
+    const closeModalBtn = document.getElementById('closeModalBtn');
+    const confirmModalBtn = document.getElementById('confirmModalBtn');
+
+    // 로그 한 줄 추가
+    function appendLog(text) {
+      const now = new Date();
+      const ts = now.toTimeString().slice(0, 8);
+      const line = document.createElement('div');
+      line.textContent = `[${ts}] ${text}`;
+      consoleLog.appendChild(line);
+      consoleLog.scrollTop = consoleLog.scrollHeight;
+    }
+
+    // 탭 전환 렌더링
+    function renderTab(tabKey) {
+      currentTab = tabKey;
+      const data = WORKSPACES[tabKey] || WORKSPACES.home;
+
+      // 상단 메뉴 활성 표시
+      navButtons.forEach((btn) => {
+        const isActive = btn.dataset.tab === tabKey;
+        btn.classList.toggle('text-apple-blue', isActive);
+        btn.classList.toggle('font-semibold', isActive);
+        btn.classList.toggle('text-apple-text/80', !isActive);
+      });
+
+      // 히어로 애니메이션 리셋
+      heroHeader.classList.remove('fade-in');
+      void heroHeader.offsetWidth;
+      heroHeader.classList.add('fade-in');
+
+      heroTitle.textContent = data.title;
+      heroSubtitle.textContent = data.subtitle;
+      primaryActionBtn.textContent = data.primaryBtn;
+      secondaryActionBtn.textContent = data.secondaryBtn;
+      consolePathLabel.textContent = data.path;
+      consoleBadge.textContent = data.badge;
+      promptInput.placeholder = data.placeholder;
+
+      // 상태 카드 렌더링
+      statusCards.innerHTML = data.cards.map((c) => `
+        <div class="rounded-2xl border border-black/5 bg-white p-3.5 shadow-[0_2px_8px_rgba(0,0,0,0.03)]">
+          <div class="text-[11px] font-medium text-apple-muted">${c.label}</div>
+          <div class="mt-1 font-mono text-[13px] font-semibold text-apple-text truncate">${c.value}</div>
+          <div class="mt-0.5 text-[11px] text-apple-muted">${c.sub}</div>
+        </div>
+      `).join('');
+
+      // 초기 로그 출력
+      consoleLog.innerHTML = '';
+      data.initialLogs.forEach((msg) => appendLog(msg));
+    }
+
+    // 이벤트 연결
+    logoBtn.addEventListener('click', () => renderTab('home'));
+    navButtons.forEach((btn) => {
+      btn.addEventListener('click', () => renderTab(btn.dataset.tab));
+    });
+
+    primaryActionBtn.addEventListener('click', () => {
+      promptInput.focus();
+      appendLog(`[ACTION] "${primaryActionBtn.textContent}" 클릭됨 — 아래 입력창에서 명령을 실행하세요.`);
+    });
+
+    secondaryActionBtn.addEventListener('click', () => {
+      statusModal.classList.remove('hidden');
+      statusModal.classList.add('flex');
+    });
+
+    clearLogBtn.addEventListener('click', () => {
+      consoleLog.innerHTML = '';
+      appendLog('[SYSTEM] 로그 화면을 비웠습니다.');
+    });
+
+    promptForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = promptInput.value.trim();
+      if (!val) return;
+      appendLog(`> ${val}`);
+      const data = WORKSPACES[currentTab] || WORKSPACES.home;
+      setTimeout(() => {
+        appendLog(data.mockReply(val));
+      }, 300);
+      promptInput.value = '';
+    });
+
+    // 검색 바 토글
+    searchToggleBtn.addEventListener('click', () => {
+      searchBar.classList.toggle('hidden');
+      if (!searchBar.classList.contains('hidden')) {
+        quickSearchInput.focus();
+      }
+    });
+    searchCloseBtn.addEventListener('click', () => searchBar.classList.add('hidden'));
+    quickSearchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        const q = quickSearchInput.value.trim().toLowerCase();
+        if (q.includes('aveva') || q.includes('navis') || q.includes('kutei')) renderTab('aveva');
+        else if (q.includes('you') || q.includes('short')) renderTab('youtube');
+        else if (q.includes('naver') || q.includes('store') || q.includes('sourc')) renderTab('smartstore');
+        searchBar.classList.add('hidden');
+        quickSearchInput.value = '';
+      }
+    });
+
+    // 모달 열기/닫기
+    const closeModal = () => {
+      statusModal.classList.add('hidden');
+      statusModal.classList.remove('flex');
+    };
+    statusLinkBtn.addEventListener('click', () => {
+      statusModal.classList.remove('hidden');
+      statusModal.classList.add('flex');
+    });
+    closeModalBtn.addEventListener('click', closeModal);
+    confirmModalBtn.addEventListener('click', closeModal);
+    statusModal.addEventListener('click', (e) => {
+      if (e.target === statusModal) closeModal();
+    });
+
+    // 최초 진입 렌더링
+    renderTab('home');
+  </script>
+</body>
+</html>
