@@ -515,24 +515,93 @@
     // 최초 진입 렌더링
     renderTab('home');
   </script>
+<div id="hyeonAuthGate" style="position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;background:#0b0b0d;color:#f3f4f6;font-family:system-ui,-apple-system,sans-serif;">
+  <form id="hyeonLoginForm" style="width:100%;max-width:360px;padding:28px;border-radius:14px;background:#141418;border:1px solid #27272f;display:flex;flex-direction:column;gap:12px;">
+    <div style="font-size:18px;font-weight:700;">Hyeon Workspace 로그인</div>
+    <div style="font-size:12px;color:#9ca3af;">D:\CLAUDE 로컬 브리지 세션으로 접속합니다.</div>
+    <input id="hyeonBridgeUrl" type="text" value="http://127.0.0.1:8765" placeholder="Bridge URL" style="padding:10px 12px;border-radius:8px;border:1px solid #32323d;background:#0b0b0d;color:#fff;">
+    <input id="hyeonUser" type="text" value="hyeon" placeholder="아이디 (hyeon / aveva / youtube / naver)" required style="padding:10px 12px;border-radius:8px;border:1px solid #32323d;background:#0b0b0d;color:#fff;">
+    <input id="hyeonPass" type="password" placeholder="비밀번호" required style="padding:10px 12px;border-radius:8px;border:1px solid #32323d;background:#0b0b0d;color:#fff;">
+    <button type="submit" style="padding:11px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-weight:600;cursor:pointer;">로그인</button>
+    <div id="hyeonAuthMsg" style="min-height:18px;font-size:12px;color:#f87171;"></div>
+  </form>
+</div>
 <script>
 (function () {
-  const KEY_URL = "hyeon_bridge_url";
-  const KEY_TOKEN = "hyeon_bridge_token";
-  const defaultUrl = localStorage.getItem(KEY_URL) || "http://127.0.0.1:8765";
-  const savedToken = localStorage.getItem(KEY_TOKEN) || "";
+  const K_TOKEN = "hyeon_session_token";
+  const K_URL = "hyeon_bridge_url";
+  const K_USER = "hyeon_session_user";
+  const gate = document.getElementById("hyeonAuthGate");
+  const form = document.getElementById("hyeonLoginForm");
+  const msg = document.getElementById("hyeonAuthMsg");
+  const urlInput = document.getElementById("hyeonBridgeUrl");
+  const userInput = document.getElementById("hyeonUser");
+  const passInput = document.getElementById("hyeonPass");
 
-  const bar = document.createElement("div");
-  bar.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:9999;display:flex;gap:6px;padding:8px;border-radius:10px;background:#141416;border:1px solid #2c2c32;color:#e5e7eb;font-size:12px;";
-  bar.innerHTML = `<input id="hbUrl" value="${defaultUrl}" style="width:185px;background:#0b0b0d;color:#fff;border:1px solid #333;border-radius:6px;padding:4px 6px;"><input id="hbTok" type="password" placeholder="Bridge Token" value="${savedToken}" style="width:150px;background:#0b0b0d;color:#fff;border:1px solid #333;border-radius:6px;padding:4px 6px;"><button id="hbSave" style="background:#2563eb;color:#fff;border:0;border-radius:6px;padding:4px 10px;cursor:pointer;">저장</button>`;
-  document.body.appendChild(bar);
-
-  document.getElementById("hbSave").onclick = () => {
-    localStorage.setItem(KEY_URL, document.getElementById("hbUrl").value.trim());
-    localStorage.setItem(KEY_TOKEN, document.getElementById("hbTok").value.trim());
-  };
+  urlInput.value = localStorage.getItem(K_URL) || "http://127.0.0.1:8765";
+  if (localStorage.getItem(K_USER)) userInput.value = localStorage.getItem(K_USER);
 
   let activeProfile = "aveva";
+
+  function setLoggedIn(session) {
+    if (session.profile) activeProfile = session.profile;
+    gate.style.display = "none";
+    const header = document.querySelector("header, nav");
+    if (header && !document.getElementById("hyeonLogoutBtn")) {
+      const btn = document.createElement("button");
+      btn.id = "hyeonLogoutBtn";
+      btn.textContent = `${session.user} 로그아웃`;
+      btn.style.cssText = "margin-left:12px;padding:6px 10px;border-radius:8px;border:1px solid #d1d5db;background:#fff;color:#111827;font-size:12px;cursor:pointer;";
+      btn.onclick = async () => {
+        const base = (localStorage.getItem(K_URL) || "http://127.0.0.1:8765").replace(/\/+$/, "");
+        const tok = sessionStorage.getItem(K_TOKEN) || "";
+        await fetch(`${base}/logout`, { method: "POST", headers: { Authorization: `Bearer ${tok}` } }).catch(() => {});
+        sessionStorage.removeItem(K_TOKEN);
+        gate.style.display = "flex";
+        passInput.value = "";
+      };
+      header.appendChild(btn);
+    }
+  }
+
+  async function checkSession() {
+    const tok = sessionStorage.getItem(K_TOKEN);
+    const base = (localStorage.getItem(K_URL) || "http://127.0.0.1:8765").replace(/\/+$/, "");
+    if (!tok) return;
+    try {
+      const res = await fetch(`${base}/session`, { headers: { Authorization: `Bearer ${tok}` } });
+      if (res.ok) {
+        setLoggedIn(await res.json());
+      } else {
+        sessionStorage.removeItem(K_TOKEN);
+      }
+    } catch (_) {}
+  }
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    msg.textContent = "";
+    const base = urlInput.value.trim().replace(/\/+$/, "");
+    try {
+      const res = await fetch(`${base}/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: userInput.value.trim(), password: passInput.value })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        msg.textContent = data.error || "로그인 실패";
+        return;
+      }
+      localStorage.setItem(K_URL, base);
+      localStorage.setItem(K_USER, data.user);
+      sessionStorage.setItem(K_TOKEN, data.token);
+      setLoggedIn(data);
+    } catch (err) {
+      msg.textContent = `연결 실패: ${err.message}`;
+    }
+  });
+
   document.querySelectorAll("header a, header button, nav a, nav button").forEach((el) => {
     const t = (el.textContent || "").toLowerCase();
     if (t.includes("aveva")) el.addEventListener("click", () => (activeProfile = "aveva"));
@@ -541,37 +610,37 @@
   });
 
   const runBtn = Array.from(document.querySelectorAll("button")).find((b) => (b.textContent || "").trim() === "실행");
-  const input = document.querySelector('input[type="text"], textarea');
+  const input = document.querySelector('input[type="text"]:not(#hyeonBridgeUrl):not(#hyeonUser), textarea');
   const logBox = Array.from(document.querySelectorAll("pre, code, div")).find((el) => (el.textContent || "").includes("[SYSTEM]"));
-  if (!runBtn || !input) return;
+  if (runBtn && input) {
+    runBtn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const prompt = (input.value || "").trim();
+      const tok = sessionStorage.getItem(K_TOKEN) || "";
+      const base = (localStorage.getItem(K_URL) || "http://127.0.0.1:8765").replace(/\/+$/, "");
+      if (!prompt || !tok) return;
+      const append = (line) => {
+        if (!logBox) return;
+        logBox.textContent += `\n${line}`;
+        logBox.scrollTop = logBox.scrollHeight;
+      };
+      append(`[BRIDGE] ${activeProfile} 실행 요청`);
+      try {
+        const res = await fetch(`${base}/run`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok}` },
+          body: JSON.stringify({ prompt, profile: activeProfile })
+        });
+        const data = await res.json();
+        append(data.stdout || data.stderr || data.error || JSON.stringify(data));
+      } catch (err) {
+        append(`[ERROR] ${err.message}`);
+      }
+    }, true);
+  }
 
-  runBtn.addEventListener("click", async (e) => {
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    const prompt = (input.value || "").trim();
-    const baseUrl = (localStorage.getItem(KEY_URL) || "http://127.0.0.1:8765").replace(/\/+$/, "");
-    const token = localStorage.getItem(KEY_TOKEN) || "";
-    if (!prompt) return;
-
-    const append = (line) => {
-      if (!logBox) return;
-      logBox.textContent += `\n${line}`;
-      logBox.scrollTop = logBox.scrollHeight;
-    };
-
-    append(`[BRIDGE] POST ${baseUrl}/run (${activeProfile})`);
-    try {
-      const res = await fetch(`${baseUrl}/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Hyeon-Token": token },
-        body: JSON.stringify({ prompt, profile: activeProfile }),
-      });
-      const data = await res.json();
-      append(data.stdout || data.stderr || data.error || JSON.stringify(data));
-    } catch (err) {
-      append(`[ERROR] ${err.message}`);
-    }
-  }, true);
+  checkSession();
 })();
 </script>
 </body>
