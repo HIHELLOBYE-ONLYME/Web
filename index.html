@@ -412,6 +412,7 @@
     // 이전 결과가 새 결과로 보이지 않도록 화면과 치수를 비웁니다.
     const sectionBtn0 = document.getElementById("cadSectionBtn");
     let hideValve = () => {}; // 밸브 칸이 준비되면 채워집니다.
+    let hideDim = () => {};
     let locateParts = null, applyLayout = null, anchorActuatorLater = () => {};
     const MARK = { read: "#2563eb", ok: "#16a34a", guess: "#f59e0b" };
     // 추정(주황) 칸만 기준 치수에 맞춰 다시 계산합니다.
@@ -439,6 +440,7 @@
     let sourceFile = null, lastRead = {}; // 라이브러리에 저장할 도면과 AI 가 읽은 값
     let showValve = () => [];
     function clearResult() {
+      hideDim();
       lastRead = {};
       renderer.clippingPlanes = [];
       sectionBtn0.setAttribute("aria-pressed", "false");
@@ -1174,13 +1176,14 @@
       ["d", "구경 ød", 300], ["L", "면간 L", 80], ["od", "몸체 외경", 363], ["ftA", "앞 플랜지 두께", 18], ["ftB", "뒤 플랜지 두께", 18], ["pcd", "PCD", 390],
       ["t", "디스크 두께", 30], ["e", "축 편심(Y)", 0], ["shaft", "축 지름", 40],
       ["H1", "중심→바닥 H1", 260], ["H2", "중심→상부 H2", 300], ["H3", "브래킷 H3", 100], ["H4", "구동기 높이 H4", 300],
-      ["aw", "구동기 폭(X)", 465], ["ad", "구동기 깊이(Y)", 225], ["ax", "구동기 X 치우침", 100]
+      ["aw", "구동기 폭(X)", 465], ["ad", "실린더 지름", 225], ["ax", "구동기 X 치우침", 100]
     ];
     const valveFields = document.getElementById("valveFields");
     const valvePanel = document.getElementById("valvePanel");
     let valve = Object.fromEntries(VALVE.map(([k, , v]) => [k, v]));
     try { Object.assign(valve, JSON.parse(localStorage.getItem("hyeon_valve") || "{}")); } catch { /* 기본값 사용 */ }
     let valveGroup = null, valvePivot = null, valveOn = false;
+    let dimKey = null, dimGroup = null; // 3D 에 표시 중인 치수
     const floorGrid = grid;
 
     for (const [key, name] of VALVE) {
@@ -1387,6 +1390,7 @@
           .quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), way.normalize());
       }
       scene.add(valveGroup);
+      if (dimKey) drawDim();
     }
 
     // 밸브의 눌러서 고치는 테두리 (밸브 안 좌표: x = 폭, y = 위, z = 배관)
@@ -1451,6 +1455,151 @@
       return list;
     }
     valveEdges = listValveEdges;
+
+    // ---- 치수 칸을 누르면 3D 에 치수선과 값을 그립니다 ----
+    function clearDim() {
+      dimKey = null;
+      drawDim();
+    }
+    const perPixel = (at) => 2 * camera.position.distanceTo(at) * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(1, host.clientHeight);
+    function dimTag(text, at) {
+      const canvas = document.createElement("canvas"), g = canvas.getContext("2d"), font = "600 34px system-ui, sans-serif";
+      g.font = font;
+      canvas.width = Math.ceil(g.measureText(text).width) + 28;
+      canvas.height = 52;
+      g.fillStyle = "#fde047";
+      g.fillRect(0, 0, canvas.width, canvas.height);
+      g.font = font;
+      g.fillStyle = "#111827";
+      g.textBaseline = "middle";
+      g.fillText(text, 14, 27);
+      const map = new THREE.CanvasTexture(canvas);
+      map.colorSpace = THREE.SRGBColorSpace;
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map, depthTest: false, transparent: true }));
+      sprite.position.copy(at);
+      sprite.center.set(0.5, -0.25);
+      sprite.renderOrder = 22;
+      sprite.userData.ratio = canvas.width / canvas.height;
+      return sprite;
+    }
+    function drawDim() {
+      if (dimGroup) {
+        scene.remove(dimGroup);
+        dimGroup.traverse((o) => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); });
+        dimGroup = null;
+      }
+      if (!dimKey) return;
+      if (dimKey.startsWith("hinge:")) return drawHingeDim(dimKey.slice(6));
+      if (!valveOn || !valveGroup) return;
+      const v = valve, A = actuatorLayout(v), { P, X, cyl } = A;
+      const R = v.d / 2, sr = v.shaft / 2, L = v.L, top = v.H2 + v.H3, size = v.H1 + top + v.H4;
+      const V3 = (x, y, z) => new THREE.Vector3(x, y + v.H1, z);
+      const ring = (axis, r, x, y, z) => Array.from({ length: 49 }, (_, i) => {
+        const c = r * Math.cos(i * Math.PI / 24), s = r * Math.sin(i * Math.PI / 24);
+        return axis === "x" ? V3(x, y + c, z + s) : axis === "y" ? V3(x + c, y, z + s) : V3(x + c, y + s, z);
+      });
+      const flange = Math.max(flangeOd(1), flangeOd(-1)) / 2;
+      const front = L / 2 + 1, aside = -(Math.max(flange * 1.16, -A.left) + size * 0.06);
+      // 지름: 원 + 가로지르는 화살표. 거리: 두 점 사이 화살표 + 물체에서 뽑은 보조선.
+      const across = (r, z, angle) => [V3(-r * Math.cos(angle), -r * Math.sin(angle), z), V3(r * Math.cos(angle), r * Math.sin(angle), z)];
+      const tall = (y0, y1) => ({ line: [V3(aside, y0, 0), V3(aside, y1, 0)], help: [[V3(0, y0, 0), V3(aside, y0, 0)], [V3(0, y1, 0), V3(aside, y1, 0)]] });
+      const thick = (side) => {
+        const x = -flange * 1.08, z0 = side * L / 2, z1 = side * (L / 2 - flangeThick(side));
+        return { line: [V3(x, 0, z0), V3(x, 0, z1)], help: [[V3(-flange, 0, z0), V3(x, 0, z0)], [V3(-flange, 0, z1), V3(x, 0, z1)]] };
+      };
+      const above = top - v.H3 * 0.35; // 화면 위로 벗어나지 않게 구동기 아래에 그립니다.
+      const spec = {
+        d: { circle: ring("z", R, 0, 0, front), line: across(R, front, 0), mark: "⌀" },
+        od: { circle: ring("z", flange, 0, 0, front), line: across(flange, front, Math.PI / 5), mark: "⌀" },
+        pcd: { circle: ring("z", v.pcd / 2, 0, 0, front), line: across(v.pcd / 2, front, -Math.PI / 5), mark: "⌀" },
+        L: { line: [V3(flange * 1.12, 0, -L / 2), V3(flange * 1.12, 0, L / 2)], help: [-1, 1].map((k) => [V3(flange, 0, k * L / 2), V3(flange * 1.12, 0, k * L / 2)]) },
+        ftA: thick(1),
+        ftB: thick(-1),
+        t: { line: [V3(0, R * 0.5, -v.t / 2 - v.e), V3(0, R * 0.5, v.t / 2 - v.e)] },
+        e: { line: [V3(0, R * 0.5, 0), V3(0, R * 0.5, -v.e)] },
+        shaft: { circle: ring("y", sr, 0, top + v.H4 * 0.12, -v.e), line: [V3(-sr, top + v.H4 * 0.12, -v.e), V3(sr, top + v.H4 * 0.12, -v.e)], mark: "⌀" },
+        H1: tall(-v.H1, 0),
+        H2: tall(0, v.H2),
+        H3: tall(v.H2, top),
+        H4: tall(top, top + v.H4),
+        aw: { line: [V3(A.left, above, cyl.z), V3(A.right, above, cyl.z)], help: [[V3(A.left, cyl.y, cyl.z), V3(A.left, above, cyl.z)], [V3(A.right, cyl.y, cyl.z), V3(A.right, above, cyl.z)]] },
+        ad: { circle: ring("x", cyl.r, X(P.cylX1) + 1, cyl.y, cyl.z), line: [V3(X(P.cylX1) + 1, cyl.y - cyl.r, cyl.z), V3(X(P.cylX1) + 1, cyl.y + cyl.r, cyl.z)], mark: "⌀" },
+        ax: { line: [V3(0, above, cyl.z), V3(v.ax, above, cyl.z)], help: [[V3(0, top, cyl.z), V3(0, above, cyl.z)], [V3(v.ax, cyl.y, cyl.z), V3(v.ax, above, cyl.z)]] }
+      }[dimKey];
+      if (!spec) return;
+      const [a, b] = spec.line, middle = a.clone().add(b).multiplyScalar(0.5), px = perPixel(middle);
+      dimGroup = new THREE.Group();
+      const flat = () => new THREE.MeshBasicMaterial({ color: 0xfde047, depthTest: false, transparent: true });
+      const bar = (from, to, radius) => {
+        const along = to.clone().sub(from);
+        if (along.length() < 1e-3) return;
+        const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, along.length(), 6), flat());
+        mesh.position.copy(from).addScaledVector(along, 0.5);
+        mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), along.normalize());
+        mesh.renderOrder = 20;
+        dimGroup.add(mesh);
+      };
+      bar(a, b, px * 1.4);
+      for (const [from, to] of spec.help || []) bar(from, to, px * 0.6);
+      for (let i = 1; i < (spec.circle?.length || 0); i++) bar(spec.circle[i - 1], spec.circle[i], px * 1.4);
+      const length = a.distanceTo(b), head = Math.min(px * 12, length * 0.35);
+      if (length > 1e-3) {
+        for (const [tip, from] of [[a, b], [b, a]]) {
+          const way = tip.clone().sub(from).normalize();
+          const cone = new THREE.Mesh(new THREE.ConeGeometry(head * 0.35, head, 10), flat());
+          cone.position.copy(tip).addScaledVector(way, -head / 2);
+          cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), way);
+          cone.renderOrder = 21;
+          dimGroup.add(cone);
+        }
+      }
+      const name = VALVE.find(([key]) => key === dimKey)[1];
+      dimGroup.add(dimTag(`${name}  ${spec.mark || ""}${Math.round(v[dimKey] * 100) / 100}`, middle));
+      scene.add(dimGroup);
+    }
+    // 경첩: 그 치수가 걸리는 모서리를 밝히고 값을 붙입니다.
+    function drawHingeDim(key) {
+      const same = { length: ["length0", "length1"], gap: ["seg_end", "seg_mid"] }[key] || [key];
+      meshGroup.updateMatrixWorld(true);
+      const edges = (meshGroup.userData.edges || [])
+        .filter((edge) => edge.fields.some((field) => same.includes(field.key)))
+        .map((edge) => ({ points: edge.points.map((point) => meshGroup.localToWorld(point.clone())) }));
+      if (!edges.length) return;
+      dimGroup = new THREE.Group();
+      for (const edge of edges) {
+        for (let i = 0; i < edge.points.length; i += 2) {
+          const [a, b] = [edge.points[i], edge.points[i + 1]], along = b.clone().sub(a);
+          if (along.length() < 1e-3) continue;
+          const radius = perPixel(a) * 1.3;
+          const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, along.length(), 6), new THREE.MeshBasicMaterial({ color: 0xfde047, depthTest: false, transparent: true }));
+          mesh.position.copy(a).addScaledVector(along, 0.5);
+          mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), along.normalize());
+          mesh.renderOrder = 20;
+          dimGroup.add(mesh);
+        }
+      }
+      const at = edges[0].points.reduce((sum, point) => sum.add(point), new THREE.Vector3()).divideScalar(edges[0].points.length);
+      const name = HINGE.find((h) => h[0] === key)[1], round = ["knuckle_od", "bore_d", "hole_d", "csk_d"].includes(key);
+      dimGroup.add(dimTag(`${name}  ${round ? "⌀" : ""}${hingeInputs[key].value}`, at));
+      scene.add(dimGroup);
+    }
+    hingeFields.addEventListener("focusin", (event) => {
+      const key = Object.keys(hingeInputs).find((k) => hingeInputs[k] === event.target);
+      if (!key) return;
+      dimKey = `hinge:${key}`;
+      drawDim();
+    });
+    hingeFields.addEventListener("change", () => setTimeout(drawDim, 50));
+    document.getElementById("hingeBox").addEventListener("toggle", (event) => { if (!event.target.open) clearDim(); });
+    hideDim = clearDim;
+    valveFields.addEventListener("focusin", (event) => {
+      const i = [...valveFields.children].findIndex((label) => label.contains(event.target));
+      if (i < 0) return;
+      dimKey = VALVE[i][0];
+      drawDim();
+    });
+    document.getElementById("valveDims").addEventListener("toggle", (event) => { if (!event.target.open) clearDim(); });
+    window.addEventListener("keydown", (event) => { if (event.key === "Escape" && dimKey) clearDim(); });
     valveSolids = () => {
       const meshes = [];
       valveGroup?.traverse((o) => { if (o.isMesh && o.material.visible && o.material.opacity === 1) meshes.push(o); });
@@ -1472,6 +1621,8 @@
       closeEdge();
       if (on) clearResult(); // 다른 형상과 겹치지 않게 비웁니다.
       valveOn = on;
+      dimKey = null;
+      drawDim();
       valvePanel.classList.toggle("hidden", !on);
       // 옆 칸이 길어져도 화면 안에 Viewport 가 계속 보이게 합니다.
       const view = host.parentElement.classList;
@@ -2172,6 +2323,11 @@
     (function loop() {
       requestAnimationFrame(loop);
       controls.update();
+      dimGroup?.children.forEach((o) => {
+        if (!o.isSprite) return;
+        const h = perPixel(o.position) * 24;
+        o.scale.set(h * o.userData.ratio, h, 1);
+      });
       // 보는 거리에 맞춰 깊이 범위를 좁혀야 가까운 면끼리 떨리지 않습니다.
       const away = camera.position.distanceTo(controls.target);
       const near = Math.max(0.5, camera.fov < 10 ? away / 3 : away / 50), far = Math.max(1000, away * 12);
@@ -2185,7 +2341,7 @@
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + 로컬 AI (Ollama) · 버전 12-27 축 정렬
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + 로컬 AI (Ollama) · 버전 12-27 치수 표시
   </footer>
 </body>
 </html>
