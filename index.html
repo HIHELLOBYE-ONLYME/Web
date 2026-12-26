@@ -484,12 +484,12 @@
 
 
 <div id="hyeonAuthGate" style="position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;background:#0b0b0d;color:#f3f4f6;font-family:system-ui,-apple-system,sans-serif;">
-  <form id="hyeonLoginForm" autocomplete="off" style="width:100%;max-width:340px;padding:28px;border-radius:14px;background:#141418;border:1px solid #27272f;display:flex;flex-direction:column;gap:12px;">
+  <form id="hyeonLoginForm" action="javascript:void(0);" method="post" autocomplete="off" style="width:100%;max-width:340px;padding:28px;border-radius:14px;background:#141418;border:1px solid #27272f;display:flex;flex-direction:column;gap:12px;">
     <div style="font-size:18px;font-weight:700;">Hyeon Workspace 로그인</div>
     <input id="hyeonBridgeUrl" type="hidden" value="http://127.0.0.1:8765">
     <input id="hyeonUser" type="text" placeholder="아이디 (최소 4자 이상)" autocomplete="off" required style="padding:10px 12px;border-radius:8px;border:1px solid #32323d;background:#0b0b0d;color:#fff;">
     <input id="hyeonPass" type="password" placeholder="비밀번호 (최소 4자 이상)" autocomplete="new-password" required style="padding:10px 12px;border-radius:8px;border:1px solid #32323d;background:#0b0b0d;color:#fff;">
-    <button id="hyeonLoginBtn" type="submit" style="padding:11px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-weight:600;cursor:pointer;">로그인</button>
+    <button id="hyeonLoginBtn" type="button" style="padding:11px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-weight:600;cursor:pointer;">로그인</button>
     <div id="hyeonAuthMsg" style="min-height:18px;font-size:12px;color:#f87171;"></div>
   </form>
 </div>
@@ -497,14 +497,13 @@
 (function () {
   const gate = document.getElementById("hyeonAuthGate");
   const form = document.getElementById("hyeonLoginForm");
+  const btn = document.getElementById("hyeonLoginBtn");
   const msg = document.getElementById("hyeonAuthMsg");
   const userInput = document.getElementById("hyeonUser");
   const passInput = document.getElementById("hyeonPass");
-  if (!gate || !form) return;
+  if (!gate || !form || !btn) return;
 
-  gate.style.setProperty("display", "flex", "important");
-
-  function handleLogin(e) {
+  function submitAuth(e) {
     if (e) {
       e.preventDefault();
       e.stopPropagation();
@@ -513,7 +512,7 @@
     const p = passInput ? passInput.value : "";
     if (u === "1" && p === "1") {
       if (msg) msg.textContent = "";
-      gate.style.setProperty("display", "none", "important");
+      gate.style.cssText = "display:none !important;";
     } else if (u.length < 4 || p.length < 4) {
       if (msg) msg.textContent = "아이디와 비밀번호는 최소 4자 이상 입력하세요.";
     } else {
@@ -522,8 +521,14 @@
     return false;
   }
 
-  form.addEventListener("submit", handleLogin, true);
-  form.onsubmit = handleLogin;
+  form.addEventListener("submit", submitAuth, true);
+  btn.addEventListener("click", submitAuth, true);
+  [userInput, passInput].forEach((el) => {
+    if (!el) return;
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") submitAuth(e);
+    }, true);
+  });
 })();
 </script>
 <script>
