@@ -749,7 +749,7 @@ if (host && section) {
   resetBtn?.addEventListener("click", () => { camera.position.set(130, 110, 140); controls.update(); });
 
   const syncTab = () => {
-    const active = document.querySelector('[data-tab="view3d"]')?.classList.contains("text-apple-blue");
+    const active = !document.getElementById("cadWorkspace")?.classList.contains("hidden");
     section.classList.toggle("hidden", !active);
     if (active) {
       renderer.setSize(Math.max(host.clientWidth, 1), 440);
@@ -767,119 +767,6 @@ if (host && section) {
     renderer.render(scene, camera);
   })();
 }
-</script>
-<script>
-(() => {
-  const cad = document.getElementById("cadWorkspace");
-  const main = document.querySelector("main");
-  if (!cad || !main) return;
-
-  const siblings = () => Array.from(main.children).filter((el) => el !== cad && el.tagName !== "SCRIPT");
-
-  function applyExclusiveView(tabName) {
-    const is3d = tabName === "view3d";
-    cad.classList.toggle("hidden", !is3d);
-    cad.classList.toggle("grid", is3d);
-    siblings().forEach((el) => el.classList.toggle("hidden", is3d));
-    if (is3d) window.dispatchEvent(new Event("resize"));
-  }
-
-  document.querySelectorAll("[data-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => applyExclusiveView(btn.dataset.tab), true);
-  });
-
-  document.querySelectorAll("header a, header button").forEach((el) => {
-    if (!el.dataset.tab) {
-      el.addEventListener("click", () => applyExclusiveView("home"));
-    }
-  });
-
-  const apiKeyInput = document.getElementById("geminiApiKey");
-  const modelSelect = document.getElementById("geminiModel");
-  const analyzeBtn = document.getElementById("geminiAnalyzeBtn");
-  const statusEl = document.getElementById("geminiStatus");
-
-  if (apiKeyInput && modelSelect) {
-    apiKeyInput.value = localStorage.getItem("hyeon_gemini_key") || "";
-    const savedModel = localStorage.getItem("hyeon_gemini_model");
-    if (savedModel) modelSelect.value = savedModel;
-
-    apiKeyInput.addEventListener("input", () => {
-      localStorage.setItem("hyeon_gemini_key", apiKeyInput.value.trim());
-    });
-    modelSelect.addEventListener("change", () => {
-      localStorage.setItem("hyeon_gemini_model", modelSelect.value);
-    });
-  }
-
-  analyzeBtn?.addEventListener("click", async () => {
-    const key = (apiKeyInput?.value || "").trim();
-    const model = modelSelect?.value || "gemini-2.5-flash";
-    const preview = document.getElementById("cadPreviewCanvas");
-    if (!key) {
-      if (statusEl) statusEl.textContent = "API 키를 먼저 입력하세요 (Google AI Studio 발급).";
-      return;
-    }
-    if (!preview || !preview.width || !preview.height) {
-      if (statusEl) statusEl.textContent = "먼저 2D 도면(이미지/PDF)을 불러오세요.";
-      return;
-    }
-    if (statusEl) statusEl.textContent = `${model} 해석 중...`;
-    try {
-      const dataUrl = preview.toDataURL("image/png");
-      const base64 = dataUrl.split(",")[1];
-      const prompt = "Analyze this 2D engineering drawing and return ONLY valid JSON with keys: shape (one of 'extrude_hole', 'flange', 'bracket'), width (number mm), depth (number mm), height (number mm). No markdown.";
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{
-            parts: [
-              { text: prompt },
-              { inline_data: { mime_type: "image/png", data: base64 } }
-            ]
-          }]
-        })
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json?.error?.message || `HTTP ${res.status}`);
-      const text = (json?.candidates?.[0]?.content?.parts?.[0]?.text || "").replace(/```json|```/g, "").trim();
-      const parsed = JSON.parse(text);
-      const shapeSel = document.getElementById("cadShape");
-      const wInput = document.getElementById("cadW");
-      const dInput = document.getElementById("cadD");
-      const hInput = document.getElementById("cadH");
-      const buildBtn = document.getElementById("cadBuildBtn");
-      if (shapeSel && ["extrude_hole", "flange", "bracket"].includes(parsed.shape)) shapeSel.value = parsed.shape;
-      if (wInput && Number(parsed.width) > 0) wInput.value = Math.round(Number(parsed.width));
-      if (dInput && Number(parsed.depth) > 0) dInput.value = Math.round(Number(parsed.depth));
-      if (hInput && Number(parsed.height) > 0) hInput.value = Math.round(Number(parsed.height));
-      buildBtn?.click();
-      if (statusEl) statusEl.textContent = `${model} 해석 완료 → 3D 반영됨`;
-    } catch (err) {
-      if (statusEl) statusEl.textContent = `오류: ${err.message}`;
-    }
-  });
-})();
-</script>
-<script>
-(() => {
-  const cad = document.getElementById("cadWorkspace");
-  const main = document.querySelector("main");
-  if (!cad || !main) return;
-  const sync = () => {
-    const is3d = !document.querySelector('[data-tab="youtube"]') && !document.querySelector('[data-tab="smartstore"]');
-    Array.from(main.children).forEach((el) => {
-      if (el.tagName === "SCRIPT") return;
-      const match = el === cad;
-      el.classList.toggle("hidden", is3d ? !match : match);
-    });
-    cad.classList.toggle("grid", is3d);
-    window.dispatchEvent(new Event("resize"));
-  };
-  document.addEventListener("DOMContentLoaded", sync);
-  sync();
-})();
 </script>
 <!-- HYEON_3D_ONLY_START -->
 <script>
