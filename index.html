@@ -412,7 +412,7 @@
     // 이전 결과가 새 결과로 보이지 않도록 화면과 치수를 비웁니다.
     const sectionBtn0 = document.getElementById("cadSectionBtn");
     let hideValve = () => {}; // 밸브 칸이 준비되면 채워집니다.
-    let locateParts = null, applyLayout = null;
+    let locateParts = null, applyLayout = null, anchorActuatorLater = () => {};
     const MARK = { read: "#2563eb", ok: "#16a34a", guess: "#f59e0b" };
     // 추정(주황) 칸만 기준 치수에 맞춰 다시 계산합니다.
     function applyRules(rules, inputOf, onSet = () => {}) {
@@ -1355,6 +1355,16 @@
       span(P.cylX0 + 36, P.cylX1 - 33, cyl.r * 0.9, 0x8b5cf6);
       span(P.cylX1 - 33, P.cylX1, cyl.r, 0x6d28d9);
       span(P.cylX1, P.rodX1, 30 * sz, 0x94a3b8);
+      // 양쪽 끝판 위의 인양 고리 (구동기 높이 H4 의 꼭대기)
+      const lugFrom = P.cylY + P.cylR * 0.9, lug = new THREE.Shape();
+      lug.moveTo(-118 * sz, lugFrom * sy);
+      lug.lineTo(118 * sz, lugFrom * sy);
+      lug.lineTo(42 * sz, 940 * sy);
+      lug.lineTo(-42 * sz, 940 * sy);
+      for (const x of [P.cylX0 + 18, P.cylX1 - 16]) {
+        add(new THREE.ExtrudeGeometry(lug, { depth: 30 * sx, bevelEnabled: false }).translate(0, 0, -15 * sx).rotateY(Math.PI / 2),
+          0x6d28d9, { x: X(x), y: top, z: cyl.z });
+      }
       // ---- 상부 개도 표시기 (축 위) ----
       block(-96, 101, 610, 800, -90, 90, 0x334155);
       rod("y", 60 * sz, 66 * sy, 0xfacc15, { x: X(0), y: Y(833), z: 0 });
@@ -1544,7 +1554,7 @@
       let count = 0;
       // 기본 배치에서 너무 벗어난 값은 잘못 읽은 것으로 보고 버립니다.
       const take = (name, values) => {
-        const good = Object.entries(values).every(([key, v]) => Number.isFinite(v) && Math.abs(v - LAYOUT[key]) <= Math.max(160, Math.abs(LAYOUT[key]) * 0.4));
+        const good = Object.entries(values).every(([key, v]) => Number.isFinite(v) && Math.abs(v - LAYOUT[key]) <= Math.max(/Z$/.test(key) ? 90 : 120, Math.abs(LAYOUT[key]) * 0.3));
         if (good) { Object.assign(out, values); count++; }
         return good;
       };
@@ -1633,21 +1643,24 @@
       }
       return { layout: out, count };
     };
+    const anchorActuator = () => {
+      const P = { ...LAYOUT, ...valve.layout }, k = valve.H4 / 940;
+      valve.aw = Math.round((P.rodX1 - P.coverX0) * k);
+      valve.ax = Math.round((P.rodX1 + P.coverX0) / 2 * k);
+      valve.ad = Math.round(2 * P.cylR * k);
+      for (const key of ["aw", "ax", "ad"]) valveInput(key).value = valve[key];
+    };
+    anchorActuatorLater = anchorActuator;
     // 읽은 위치를 모델과 치수 칸에 반영합니다.
     applyLayout = ({ layout, count }) => {
       const note = document.getElementById("valveLayoutNote");
       if (!count) return (note.textContent = "부품 위치를 읽지 못해 기본 배치를 썼습니다.");
       valve.layout = layout;
       note.textContent = `부품 위치: 도면에서 ${count}곳 읽음 (나머지는 기본 배치)`;
-      const P = { ...LAYOUT, ...layout }, k = valve.H4 / 940;
-      const read = [];
-      if ("rodX1" in layout && "coverX0" in layout) {
-        valve.aw = Math.round((P.rodX1 - P.coverX0) * k);
-        valve.ax = Math.round((P.rodX1 + P.coverX0) / 2 * k);
-        read.push("aw", "ax");
-      }
-      if ("cylR" in layout) { valve.ad = Math.round(2 * P.cylR * k); read.push("ad"); }
-      for (const key of read) { valveInput(key).value = valve[key]; mark(valveInput(key), "read"); }
+      // 폭·치우침·지름은 항상 배치 하나에서 함께 정해야 축(0)이 어긋나지 않습니다.
+      anchorActuator();
+      if ("rodX1" in layout && "coverX0" in layout) for (const key of ["aw", "ax"]) mark(valveInput(key), "read");
+      if ("cylR" in layout) mark(valveInput("ad"), "read");
       localStorage.setItem("hyeon_valve", JSON.stringify(valve));
       buildValve();
       frameValve();
@@ -1905,6 +1918,10 @@
           input.value = valve[key];
           mark(input, state.marks?.[key]);
         });
+        if (!state.valve.layout) {
+          if (state.marks?.e !== "ok") { valve.e = 0; valveInput("e").value = 0; }
+          if (!["aw", "ax", "ad"].some((key) => state.marks?.[key] === "ok")) anchorActuatorLater();
+        }
         setValve(true);
       } else if (state.kind === "hinge" || TYPE_NAMES[state.kind]) {
         shapeSel.value = state.kind;
@@ -2168,7 +2185,7 @@
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + 로컬 AI (Ollama)
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + 로컬 AI (Ollama) · 버전 12-27 축 정렬
   </footer>
 </body>
 </html>
