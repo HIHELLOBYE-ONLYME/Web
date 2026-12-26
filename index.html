@@ -139,9 +139,6 @@
           <button id="cadBuildBtn" type="button" class="flex-1 rounded-lg bg-[#1d1d1f] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-black active:scale-95 disabled:opacity-60">3D 반영</button>
         </div>
         <div id="valvePanel" class="hidden space-y-2 rounded-xl border border-black/10 bg-white p-3 text-xs">
-            <label class="block">디스크 열림 <b id="valveAngleText">0°</b>
-              <input id="valveAngle" type="range" min="0" max="90" step="1" value="0" class="w-full" /></label>
-            <div id="valveResult" role="status"></div>
             <details id="valveDims" class="space-y-2">
               <summary class="cursor-pointer select-none font-medium">치수 <span id="valveGuess" class="text-[#f59e0b]"></span></summary>
               <div id="valveFields" class="mt-2 grid grid-cols-3 gap-2"></div>
@@ -199,6 +196,18 @@
     let pdfText = "";
 
     // [키, 이름, 기본값, 도면에 보통 없는 값인지]
+    // 도면에 없는 치수 = 기준 치수의 몇 %. 위에서부터 차례로 계산합니다.
+    const VALVE_RULE = {
+      L: ["d", 25], pcd: ["d", 122], H1: ["d", 85], H2: ["d", 85], H3: ["d", 35], H4: ["d", 110],
+      od: ["pcd", 109], ftA: ["L", 20], ftB: ["L", 20], t: ["d", 10], e: ["d", 1.5], shaft: ["d", 12], ad: ["H4", 75]
+    };
+    const HINGE_RULE = {
+      thickness: ["width", 4], knuckle_od: ["width", 18], bore_d: ["width", 12.5], gap: ["width", 0.25],
+      seg_end: ["length", 33], seg_mid: ["length", 33], corner_r: ["width", 9], hole_d: ["width", 12.5], csk_d: ["width", 19],
+      head_flat: ["width", 1.25], head_fillet: ["width", 2.5], corner_hole_x: ["width", 36.75], corner_hole_y: ["length", 33], mid_hole_x: ["width", 17.5]
+    };
+    const REF_NAME = { d: "구경", L: "면간", pcd: "PCD", H4: "H4", width: "전체 폭", length: "축 길이" };
+    const ratioText = ([ref, percent]) => `${REF_NAME[ref]}의 ${percent}%`;
     const HINGE = [
       ["width", "전체 폭", 80], ["length", "축 길이", 60], ["thickness", "판 두께", 3],
       ["knuckle_od", "너클 외경", 14], ["bore_d", "축 구멍", 10], ["gap", "너클 틈", 0.2],
@@ -210,9 +219,15 @@
     const hingeInputs = {};
     for (const [key, name, value, assumed] of HINGE) {
       const label = document.createElement("label");
-      label.className = "space-y-1";
-      label.innerHTML = `<span class="text-[#6e6e73]">${name}${assumed ? " (가정)" : ""}</span><input type="number" step="0.1" min="0" value="" class="w-full rounded-lg border border-black/15 bg-white px-2 py-1.5 font-mono" />`;
+      label.className = "flex flex-col justify-end gap-0.5";
+      label.innerHTML = `<span class="text-[#6e6e73]">${name}</span><small class="text-[10px] text-[#b45309] empty:hidden"></small><input type="number" step="0.1" min="0" value="" class="w-full rounded-lg border border-black/15 bg-white px-2 py-1.5 font-mono" />`;
       hingeInputs[key] = label.querySelector("input");
+      if (HINGE_RULE[key]) hingeInputs[key].dataset.ratio = ratioText(HINGE_RULE[key]);
+      hingeInputs[key].addEventListener("change", (e) => {
+        if (e.target.value === "") return;
+        mark(e.target, "ok");
+        applyRules(HINGE_RULE, (k) => hingeInputs[k]);
+      });
       hingeFields.appendChild(label);
     }
 
@@ -385,6 +400,11 @@
       return group;
     }
 
+    const scaleOf = (pairs) => {
+      const r = pairs.filter(([v]) => typeof v === "number" && v > 0).map(([v, base]) => v / base).sort((a, b) => a - b);
+      return r.length ? (r[(r.length - 1) >> 1] + r[r.length >> 1]) / 2 : 0;
+    };
+
     let built = false;
     const missingHinge = () => HINGE.filter(([key]) => hingeInputs[key].value === "").map((h) => h[1]);
 
@@ -392,10 +412,23 @@
     const sectionBtn0 = document.getElementById("cadSectionBtn");
     let hideValve = () => {}; // 밸브 칸이 준비되면 채워집니다.
     const MARK = { read: "#2563eb", ok: "#16a34a", guess: "#f59e0b" };
+    // 추정(주황) 칸만 기준 치수에 맞춰 다시 계산합니다.
+    function applyRules(rules, inputOf, onSet = () => {}) {
+      for (const [key, [ref, percent]] of Object.entries(rules)) {
+        const input = inputOf(key), from = Number(inputOf(ref).value);
+        if (input.dataset.mark !== "guess" || !(from > 0)) continue;
+        const digits = from * percent < 10000 ? 100 : 1;
+        input.value = Math.round(from * percent / 100 * digits) / digits;
+        onSet(key, Number(input.value));
+      }
+    }
     function mark(input, state) {
       input.dataset.mark = state || "";
       input.style.borderColor = MARK[state] || "";
       input.style.borderWidth = state ? "2px" : "";
+      // 추정값 옆에는 어떤 치수의 몇 % 인지 보여줍니다.
+      const note = input.parentElement.querySelector("small");
+      if (note) note.textContent = state === "guess" ? input.dataset.ratio || "" : "";
       const guesses = document.querySelectorAll('#valveFields input[data-mark="guess"]').length;
       const badge = document.getElementById("valveGuess");
       if (badge) badge.textContent = guesses ? `· 추정 ${guesses}개` : "";
@@ -875,10 +908,12 @@
         const valid = (v) => typeof v === "number" && v > 0;
 
         if (parsed.shape !== "hinge") {
-          if (!Object.keys(basic).every((k) => valid(parsed[k]))) throw new Error(`치수를 다 읽지 못했습니다 (${seconds}초). 다시 시도해 주세요.`);
-          for (const [k, el] of Object.entries(basic)) el.value = parsed[k];
+          const RATIO = { width: 80, depth: 44, height: 24 };
+          const k = scaleOf(Object.keys(basic).map((key) => [parsed[key], RATIO[key]]));
+          if (!k) throw new Error(`치수를 하나도 읽지 못했습니다 (${seconds}초). 다시 시도해 주세요.`);
+          for (const [key, el] of Object.entries(basic)) el.value = valid(parsed[key]) ? parsed[key] : Math.round(RATIO[key] * k * 10) / 10;
           buildMesh();
-          lastRead = { width: parsed.width, depth: parsed.depth, height: parsed.height };
+          lastRead = Object.fromEntries(Object.keys(basic).filter((key) => valid(parsed[key])).map((key) => [key, parsed[key]]));
           statusEl.textContent = "";
           return;
         }
@@ -898,12 +933,13 @@
           hingeInputs[key].value = valid(v) ? v : "";
           mark(hingeInputs[key], valid(v) ? "read" : "guess");
         }
-        // 도면에 없는 구멍 위치는 읽은 폭·길이에서 비례로 가정합니다.
-        const width = Number(hingeInputs.width.value), length = Number(hingeInputs.length.value);
-        const round = (v) => Math.round(v * 10) / 10;
-        if (width) { hingeInputs.corner_hole_x.value = round(width * 0.3675); hingeInputs.mid_hole_x.value = round(width * 0.175); }
-        if (length) hingeInputs.corner_hole_y.value = round(length / 3);
+        // 도면에 없는 치수는 전체 폭·축 길이의 비율로 채웁니다.
         for (const [key, , , assumed] of HINGE) if (assumed) mark(hingeInputs[key], "guess");
+        const found2 = Object.fromEntries(read);
+        const k = scaleOf(read.map(([key, v]) => [v, HINGE.find((h) => h[0] === key)[2]]));
+        if (!found2.width) hingeInputs.width.value = Math.round(found2.length ? found2.length * 4 / 3 : 80 * k);
+        if (!found2.length) hingeInputs.length.value = Math.round(Number(hingeInputs.width.value) * 0.75);
+        applyRules(HINGE_RULE, (key) => hingeInputs[key]);
         buildMesh();
         lastRead = Object.fromEntries(read);
         const missing = missingHinge();
@@ -1114,18 +1150,16 @@
       closeEdge();
     });
     wireBtn.addEventListener("click", () => refreshEdges());
-    // ---- 간략 밸브: 디스크 회전, 이동 범위, 간섭 확인 ----
+    // ---- 간략 밸브 모델 ----
     // 좌표(도면 기준): X 폭, Y 배관(유체) 방향, Z 높이. 축은 Z, 디스크는 Z 를 중심으로 돕니다.
     const VALVE = [
       ["d", "구경 ød", 300], ["L", "면간 L", 80], ["od", "몸체 외경", 440], ["ftA", "앞 플랜지 두께", 18], ["ftB", "뒤 플랜지 두께", 18], ["pcd", "PCD", 390],
-      ["t", "디스크 두께", 30], ["e", "축 편심(Y)", 10], ["shaft", "축 지름", 40], ["pipe", "배관 내경", 300],
+      ["t", "디스크 두께", 30], ["e", "축 편심(Y)", 10], ["shaft", "축 지름", 40],
       ["H1", "중심→바닥 H1", 260], ["H2", "중심→상부 H2", 300], ["H3", "브래킷 H3", 100], ["H4", "구동기 높이 H4", 300],
       ["aw", "구동기 폭(X)", 500], ["ad", "구동기 깊이(Y)", 300], ["ax", "구동기 X 치우침", 100]
     ];
     const valveFields = document.getElementById("valveFields");
     const valvePanel = document.getElementById("valvePanel");
-    const valveAngle = document.getElementById("valveAngle");
-    const valveResult = document.getElementById("valveResult");
     let valve = Object.fromEntries(VALVE.map(([k, , v]) => [k, v]));
     try { Object.assign(valve, JSON.parse(localStorage.getItem("hyeon_valve") || "{}")); } catch { /* 기본값 사용 */ }
     let valveGroup = null, valvePivot = null, valveOn = false;
@@ -1133,10 +1167,11 @@
 
     for (const [key, name] of VALVE) {
       const label = document.createElement("label");
-      label.className = "space-y-1";
-      label.innerHTML = `<span class="text-[#6e6e73]">${name}</span><input type="number" step="1" class="w-full rounded-lg border border-black/15 bg-white px-2 py-1.5 font-mono" />`;
+      label.className = "flex flex-col justify-end gap-0.5";
+      label.innerHTML = `<span class="text-[#6e6e73]">${name}</span><small class="text-[10px] text-[#b45309] empty:hidden"></small><input type="number" step="1" class="w-full rounded-lg border border-black/15 bg-white px-2 py-1.5 font-mono" />`;
       const input = label.querySelector("input");
       input.value = valve[key];
+      if (VALVE_RULE[key]) input.dataset.ratio = ratioText(VALVE_RULE[key]);
       input.addEventListener("keydown", (e) => { if (e.key === "Enter" && input.value !== "") mark(input, "ok"); });
       input.addEventListener("change", () => {
         mark(input, "ok");
@@ -1146,37 +1181,15 @@
         if (!ok) return;
         valve[key] = value;
         if (key === "od") { delete valve.odA; delete valve.odB; }
+        rescaleValve();
         localStorage.setItem("hyeon_valve", JSON.stringify(valve));
         buildValve();
       });
       valveFields.appendChild(label);
     }
 
-    // 디스크 테두리 점이 열림 각도 a 일 때의 위치 (Y 는 배관 방향)
-    function discPoint(around, face, a) {
-      const r = valve.d / 2 - 1;
-      const x = r * Math.cos(around), z = r * Math.sin(around), y = face * valve.t / 2 - valve.e;
-      return { x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) + valve.e, z };
-    }
-
-    // 면간 밖(배관 안)으로 나온 점만 배관 내경과 비교합니다.
-    function discCheck(degrees) {
-      const a = degrees * Math.PI / 180;
-      let clearance = Infinity, stick = 0;
-      const bad = [];
-      for (let i = 0; i < 144; i++) {
-        for (const face of [-1, 1]) {
-          const q = discPoint(i * Math.PI / 72, face, a);
-          const out = Math.abs(q.y) - valve.L / 2;
-          if (out <= 0) continue;
-          stick = Math.max(stick, out);
-          const gap = valve.pipe / 2 - Math.hypot(q.x, q.z);
-          clearance = Math.min(clearance, gap);
-          if (gap < 0) bad.push(q);
-        }
-      }
-      return { clearance, stick, bad };
-    }
+    const valveInput = (key) => valveFields.children[VALVE.findIndex(([k]) => k === key)].querySelector("input");
+    const rescaleValve = () => applyRules(VALVE_RULE, valveInput, (key, value) => { valve[key] = value; });
 
     function ringShape(outer, inner, holes = []) {
       const shape = new THREE.Shape();
@@ -1194,6 +1207,7 @@
     const flangeThick = (side) => Math.min(valve[side > 0 ? "ftA" : "ftB"], valve.L * 0.45);
     const barrelRadius = () => Math.min(valve.od / 2, valve.d / 2 + Math.max(10, (valve.od - valve.d) / 2 * 0.42));
     const flangeOd = (side) => valve[side > 0 ? "odA" : "odB"] || valve.od;
+    const SOLID_BORE = true; // 플랜지 안쪽을 메웁니다. false 로 바꾸면 구경이 다시 뚫립니다.
     function buildValve() {
       if (valveGroup) {
         scene.remove(valveGroup);
@@ -1239,8 +1253,8 @@
       // ---- 몸체: 앞뒤 플랜지와 그 사이의 좁은 몸통 (보강대 없음) ----
       const BODY = 0x3b82f6, bodyAt = { opacity: clear ? 0.25 : 1 };
       const barrel = barrelRadius(), ftA = flangeThick(1), ftB = flangeThick(-1);
-      for (const side of [-1, 1]) ring(flangeOd(side) / 2, R, flangeThick(side), BODY, { ...bodyAt, z: side * (L - flangeThick(side)) / 2 });
-      ring(barrel, R, L - ftA - ftB, BODY, { ...bodyAt, z: (ftB - ftA) / 2 });
+      for (const side of [-1, 1]) ring(flangeOd(side) / 2, SOLID_BORE ? 0 : R, flangeThick(side), BODY, { ...bodyAt, z: side * (L - flangeThick(side)) / 2 });
+      ring(barrel, SOLID_BORE ? 0 : R, L - ftA - ftB, BODY, { ...bodyAt, z: (ftB - ftA) / 2 });
 
       // ---- 위아래 목(넥), 하부 커버 ----
       const neck = Math.max(sr * 1.9, sr + 12), plate = Math.max(8, v.shaft * 0.3);
@@ -1249,14 +1263,11 @@
         if (to - from < 1) return;
         flatRing(neck, sr, to - from, BODY, { ...bodyAt, y: (from + to) / 2, z: zs });
       };
-      boss(barrel - 2, v.H2 - plate);
-      boss(-v.H1 + plate * 1.6, -barrel + 2);
+      const neckBase = Math.max(R + 2, Math.sqrt(Math.max(0, (barrel * Math.cos(Math.PI / sides)) ** 2 - neck * neck)) - 2);
+      boss(neckBase, v.H2 - plate);
+      boss(-v.H1 + plate * 1.6, -neckBase);
       flatRing(neck * 1.45, sr, plate, BODY, { ...bodyAt, y: v.H2 - plate / 2, z: zs });
       rod("y", neck * 1.15, plate, 0x64748b, { y: -v.H1 + plate * 1.1, z: zs }); // 하부 커버
-
-      // ---- 양쪽 배관 (옅게) ----
-      const pipeLength = Math.max(R, 100);
-      for (const side of [-1, 1]) ring(v.pipe / 2 + Math.max(8, v.d * 0.03), v.pipe / 2, pipeLength, 0x94a3b8, { opacity: 0.1, z: side * (L / 2 + L * 0.03 + 1 + pipeLength / 2) });
 
       // ---- 디스크: 가운데가 볼록한 한 덩어리 ----
       valvePivot = new THREE.Group();
@@ -1270,7 +1281,10 @@
       // ---- 축 ----
       const top = v.H2 + v.H3;
       const shaftFrom = -v.H1 + plate * 1.6, shaftTo = top + v.H4 * 0.12;
-      rod("y", sr, shaftTo - shaftFrom, 0xe5e7eb, { y: (shaftFrom + shaftTo) / 2, z: zs });
+      // 디스크 안쪽은 한 덩어리로 보이도록 축은 디스크 바깥 부분만 그립니다.
+      for (const [from, to] of [[shaftFrom, -rim], [rim, shaftTo]]) {
+        if (to > from) rod("y", sr, to - from, 0xe5e7eb, { y: (from + to) / 2, z: zs });
+      }
       slab(sr * 1.3, v.H4 * 0.1, sr * 1.3, 0xe5e7eb, { y: shaftTo + v.H4 * 0.05, z: zs });
 
       // ---- 브래킷: 속이 찬 블록 ----
@@ -1310,29 +1324,7 @@
       add(new THREE.TorusGeometry(wheel, Math.max(3, wheel * 0.09), 6, sides), 0xef4444, { y: wheelY, z: wheelZ });
       for (const a of [0, 1, 2]) rod("x", Math.max(2, wheel * 0.05), wheel * 2, 0xef4444, { y: wheelY, z: wheelZ }).rotation.z = a * Math.PI / 3;
 
-      // ---- 이동 범위: 디스크 끝이 0~90° 도는 동안 지나가는 부채꼴 ----
-      const at = (around, degrees) => {
-        const q = discPoint(around, 0, degrees * Math.PI / 180);
-        return new THREE.Vector3(q.x, q.z, -q.y);
-      };
-      for (const around of [0, Math.PI]) {
-        const center = new THREE.Vector3(0, 0, zs);
-        const arc = Array.from({ length: 19 }, (_, i) => at(around, i * 5));
-        const fan = new THREE.BufferGeometry().setFromPoints(arc.slice(1).flatMap((point, i) => [center, arc[i], point]));
-        valveGroup.add(new THREE.Mesh(fan, new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false })));
-        valveGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([center, ...arc, center]),
-          new THREE.LineBasicMaterial({ color: 0xfde047 })));
-      }
-
-      // ---- 0~90° 에서 배관과 닿는 지점 ----
-      const hits = [];
-      for (let degrees = 0; degrees <= 90; degrees += 2) hits.push(...discCheck(degrees).bad);
-      if (hits.length) {
-        valveGroup.add(new THREE.Points(new THREE.BufferGeometry().setFromPoints(hits.map((q) => new THREE.Vector3(q.x, q.z, -q.y))),
-          new THREE.PointsMaterial({ color: 0xef4444, size: 6, sizeAttenuation: false, depthTest: false })));
-      }
       scene.add(valveGroup);
-      turnValve();
     }
 
     // 밸브의 눌러서 고치는 테두리 (밸브 안 좌표: x = 폭, y = 위, z = 배관)
@@ -1354,6 +1346,8 @@
           const input = valveFields.children[i].querySelector("input");
           input.value = value;
           mark(input, "ok");
+          rescaleValve();
+          localStorage.setItem("hyeon_valve", JSON.stringify(valve));
         }
         buildValve();
         refreshEdges();
@@ -1368,7 +1362,7 @@
           { label: "플랜지 외경", value: () => two(flangeOd(side)), set: (n) => put(key, n) });
         const thick = side > 0 ? "ftA" : "ftB";
         add("ft" + side, `${name} 안쪽 테두리`, circle("z", flangeOd(side) / 2, 0, 0, side * (L / 2 - flangeThick(side))), field(thick, "플랜지 두께"));
-        add("d" + side, `${name} 구경`, circle("z", R, 0, 0, side * L / 2), field("d", "구경 ød"));
+        if (!SOLID_BORE) add("d" + side, `${name} 구경`, circle("z", R, 0, 0, side * L / 2), field("d", "구경 ød"));
       }
       const reach = Math.min(flangeOd(1), flangeOd(-1)) / 2;
       for (const x of [-1, 1]) add("L" + x, "면간", Array.from({ length: 8 }, (_, i) => [i, i + 1].map((k) => W(x * reach, 0, L * (k / 8 - 0.5)))).flat(), field("L", "면간 L"));
@@ -1376,12 +1370,7 @@
       add("H1", "하부 커버", circle("y", Math.max(sr * 1.9, sr + 12) * 1.15, 0, -v.H1 + plate * 0.6, zs), field("H1", "중심→바닥 H1"));
       const bw = Math.max(Math.max(sr * 1.9, sr + 12) * 3.2, v.od * 0.34), bd = Math.max(Math.max(sr * 1.9, sr + 12) * 2.6, v.od * 0.26);
       for (const x of [-1, 1]) for (const z of [-1, 1]) add(`H3${x}${z}`, "브래킷 높이", [W(x * bw / 2, v.H2, z * bd / 2), W(x * bw / 2, top, z * bd / 2)], field("H3", "브래킷 H3"));
-      const a = Number(valveAngle.value) * Math.PI / 180;
-      const rim = Array.from({ length: sides }, (_, i) => [i, i + 1].map((k) => {
-        const q = discPoint(k * 2 * Math.PI / sides, 0, a);
-        return W(q.x, q.z, -q.y);
-      })).flat();
-      add("disc", "디스크", rim, field("d", "구경 ød"), field("t", "디스크 두께"), field("e", "축 편심", true));
+      if (!SOLID_BORE) add("disc", "디스크", circle("z", R - 1, 0, 0, 0), field("d", "구경 ød"), field("t", "디스크 두께"), field("e", "축 편심", true));
 
       const left = v.ax - v.aw / 2, right = v.ax + v.aw / 2;
       const cylR = Math.min(v.ad, v.H4 * 0.66) / 2, yokeY = top + v.H4 * 0.3 + cylR;
@@ -1408,25 +1397,6 @@
       return meshes;
     };
 
-    function turnValve() {
-      const degrees = Number(valveAngle.value);
-      document.getElementById("valveAngleText").textContent = `${degrees}°`;
-      if (!valveGroup) return;
-      valvePivot.rotation.y = degrees * Math.PI / 180;
-      if (selectedEdge || hoverEdge) refreshEdges();
-      let first = null, worst = Infinity;
-      for (let a = 0; a <= 90; a++) {
-        const r = discCheck(a);
-        if (r.clearance < 0 && first === null) first = a;
-        worst = Math.min(worst, r.clearance);
-      }
-      const mm = (n) => `${Math.round(n * 10) / 10} mm`;
-      valveResult.className = first !== null ? "font-semibold text-red-600" : "text-[#1d1d1f]";
-      valveResult.textContent = first !== null ? `${first}°부터 배관 간섭 (최대 ${mm(-worst)})`
-        : `배관 간섭 없음${Number.isFinite(worst) ? ` (최소 틈 ${mm(worst)})` : ""}`;
-    }
-
-    valveAngle.addEventListener("input", turnValve);
     function frameValve() {
       const size = valveOn ? valve.H1 + valve.H2 + valve.H3 + valve.H4 : 200;
       floorGrid.scale.setScalar(Math.max(1, size / 200));
@@ -1455,30 +1425,27 @@
       for (const key of ["d", "L", "pcd", "H1", "H2", "H3", "H4"]) {
         if (typeof found[key] === "number" && found[key] > 0) read[key] = found[key];
       }
-      const d = read.d || valve.d, k = d / 300;
       const round = (x) => Math.round(x);
-      const guess = {
-        d, L: round(80 * k), pcd: round(d * 1.22), H1: round(260 * k), H2: round(300 * k), H3: round(100 * k), H4: round(300 * k),
-        ...read
-      };
-      Object.assign(guess, {
-        ftA: round(guess.L * 0.22), ftB: round(guess.L * 0.22),
-        od: round(guess.pcd * 1.09), t: round(d * 0.1), e: round(d * 0.015), shaft: round(d * 0.12), pipe: d,
-        ad: round(guess.H4 * 0.8)
-      });
+      // 구경을 못 읽었으면 읽은 치수에서 거꾸로 구합니다.
+      const base = Object.keys(VALVE_RULE).find((key) => VALVE_RULE[key][0] === "d" && read[key]);
+      const d = read.d || (base ? round(read[base] * 100 / VALVE_RULE[base][1]) : 300);
+      const guess = { d, ...read };
+      for (const [key, [ref, percent]] of Object.entries(VALVE_RULE)) {
+        if (!(key in read)) guess[key] = key === "e" ? round(guess[ref] * percent) / 100 : round(guess[ref] * percent / 100);
+      }
       // 전체 폭 A1 은 몸체 왼쪽 끝에서 구동기 오른쪽 끝까지로 봅니다.
       const right = found.A1 > guess.od ? found.A1 - guess.od / 2 : guess.od * 0.9;
-      const left = -guess.od * 0.25;
+      const left = -guess.od * 0.36;
       guess.aw = round(right - left);
       guess.ax = round((right + left) / 2);
       valve = guess;
+      for (const key of ["aw", "ax"]) valveInput(key).dataset.ratio = read.A1 ? "전체 폭 A1 기준" : "몸체 외경 기준";
       localStorage.setItem("hyeon_valve", JSON.stringify(valve));
       VALVE.forEach(([key], i) => {
         const input = valveFields.children[i].querySelector("input");
         input.value = valve[key];
         mark(input, key in read ? "read" : "guess");
       });
-      valveAngle.value = 0;
       setValve(true);
       lastRead = read;
       valvePanel.scrollIntoView({ block: "nearest" });
@@ -1518,7 +1485,7 @@
         const v = valve, top = v.H1 + v.H2;
         equipment.parts = [
           { name: "몸체", type: "ring", center: [0, 0, v.H1], axis: [0, 1, 0], od_front: flangeOd(1), od_back: flangeOd(-1), bore: v.d, length: v.L, flange_thickness_front: flangeThick(1), flange_thickness_back: flangeThick(-1), shell_od: two(barrelRadius() * 2) },
-          { name: "디스크", type: "disc", center: [0, 0, v.H1], rotation_axis: { point: [0, v.e, v.H1], direction: [0, 0, 1] }, diameter: two(v.d - 2), thickness: v.t, open_deg: Number(valveAngle.value), travel_deg: [0, 90] },
+          { name: "디스크", type: "disc", center: [0, 0, v.H1], rotation_axis: { point: [0, v.e, v.H1], direction: [0, 0, 1] }, diameter: two(v.d - 2), thickness: v.t },
           { name: "축", type: "cylinder", position: [0, v.e, 0], diameter: v.shaft, height: two(top + v.H3 + v.H4 * 0.12) },
           { name: "브래킷", type: "box", base_center: [0, 0, top], size: [two(Math.max(Math.max(v.shaft * 0.95, v.shaft / 2 + 12) * 3.2, v.od * 0.34)), two(Math.max(Math.max(v.shaft * 0.95, v.shaft / 2 + 12) * 2.6, v.od * 0.26)), v.H3] },
           { name: "구동기(외형)", type: "box", base_center: [v.ax, 0, top + v.H3], size: [v.aw, v.ad, v.H4] }
@@ -1560,7 +1527,7 @@
           not_read: Object.keys(values).filter((k) => !(k in read))
         },
         hierarchy: hierarchyOf(kind),
-        state: { marks: marksNow(kind), kind, valve: kind === "valve" ? valve : null, angle: Number(valveAngle.value), hinge: kind === "hinge" ? values : null, overrides, basic: values }
+        state: { marks: marksNow(kind), kind, valve: kind === "valve" ? valve : null, hinge: kind === "hinge" ? values : null, overrides, basic: values }
       };
     }
 
@@ -1704,7 +1671,6 @@
           input.value = valve[key];
           mark(input, state.marks?.[key]);
         });
-        valveAngle.value = state.angle || 0;
         setValve(true);
       } else if (state.kind === "hinge" || TYPE_NAMES[state.kind]) {
         shapeSel.value = state.kind;
@@ -1781,8 +1747,7 @@
       const list = [];
       for (const root of [meshGroup, valveGroup]) {
         root?.updateMatrixWorld(true);
-        // 옅게 그린 배관은 형상에 넣지 않습니다.
-        root?.traverse((o) => { if (o.isMesh && !(o.material.transparent && o.material.opacity < 0.2)) list.push(o); });
+        root?.traverse((o) => { if (o.isMesh) list.push(o); });
       }
       return list;
     };
@@ -1851,7 +1816,7 @@
 
     // 도면에서 찍는 기준점에 해당하는 모델의 점
     function modelAnchor(direction) {
-      if (valveOn) return { name: "구경(배관) 중심", at: direction === "top" ? [0, 0] : [0, valve.H1] };
+      if (valveOn) return { name: "구경 중심", at: direction === "top" ? [0, 0] : [0, valve.H1] };
       const xs = outline.flatMap((l) => [l[0][0], l[1][0]]), ys = outline.flatMap((l) => [l[0][1], l[1][1]]);
       const middle = (list) => (Math.min(...list) + Math.max(...list)) / 2;
       return direction === "top" ? { name: "형상의 가운데", at: [middle(xs), middle(ys)] } : { name: "형상 바닥의 가운데", at: [middle(xs), Math.min(...ys)] };
