@@ -520,7 +520,7 @@
   <div style="width:100%;max-width:360px;padding:28px;border-radius:14px;background:#141418;border:1px solid #27272f;display:flex;flex-direction:column;gap:14px;align-items:center;">
     <div style="font-size:18px;font-weight:700;">Hyeon Workspace 로그인</div>
     <div style="font-size:12px;color:#9ca3af;text-align:center;">Google 계정 인증 후 D:\CLAUDE 브리지에 접속합니다.</div>
-    <input id="hyeonBridgeUrl" type="text" value="http://127.0.0.1:8765" style="width:100%;padding:10px 12px;border-radius:8px;border:1px solid #32323d;background:#0b0b0d;color:#fff;">
+    <input id="hyeonBridgeUrl" type="hidden" value="http://127.0.0.1:8765">
     <div id="googleBtn"></div>
     <div id="hyeonAuthMsg" style="min-height:18px;font-size:12px;color:#f87171;text-align:center;"></div>
   </div>
@@ -528,7 +528,7 @@
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <script>
 (function () {
-  const CLIENT_ID = "YOUR_GOOGLE_CLIENT_ID";
+  const CLIENT_ID = "여기에_복사한_클라이언트_ID.apps.googleusercontent.com";
   const K_TOKEN = "hyeon_session_token";
   const K_URL = "hyeon_bridge_url";
   const gate = document.getElementById("hyeonAuthGate");
