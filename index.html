@@ -515,5 +515,64 @@
     // 최초 진입 렌더링
     renderTab('home');
   </script>
+<script>
+(function () {
+  const KEY_URL = "hyeon_bridge_url";
+  const KEY_TOKEN = "hyeon_bridge_token";
+  const defaultUrl = localStorage.getItem(KEY_URL) || "http://127.0.0.1:8765";
+  const savedToken = localStorage.getItem(KEY_TOKEN) || "";
+
+  const bar = document.createElement("div");
+  bar.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:9999;display:flex;gap:6px;padding:8px;border-radius:10px;background:#141416;border:1px solid #2c2c32;color:#e5e7eb;font-size:12px;";
+  bar.innerHTML = `<input id="hbUrl" value="${defaultUrl}" style="width:185px;background:#0b0b0d;color:#fff;border:1px solid #333;border-radius:6px;padding:4px 6px;"><input id="hbTok" type="password" placeholder="Bridge Token" value="${savedToken}" style="width:150px;background:#0b0b0d;color:#fff;border:1px solid #333;border-radius:6px;padding:4px 6px;"><button id="hbSave" style="background:#2563eb;color:#fff;border:0;border-radius:6px;padding:4px 10px;cursor:pointer;">저장</button>`;
+  document.body.appendChild(bar);
+
+  document.getElementById("hbSave").onclick = () => {
+    localStorage.setItem(KEY_URL, document.getElementById("hbUrl").value.trim());
+    localStorage.setItem(KEY_TOKEN, document.getElementById("hbTok").value.trim());
+  };
+
+  let activeProfile = "aveva";
+  document.querySelectorAll("header a, header button, nav a, nav button").forEach((el) => {
+    const t = (el.textContent || "").toLowerCase();
+    if (t.includes("aveva")) el.addEventListener("click", () => (activeProfile = "aveva"));
+    if (t.includes("youtube")) el.addEventListener("click", () => (activeProfile = "youtube"));
+    if (t.includes("naver") || t.includes("smartstore")) el.addEventListener("click", () => (activeProfile = "naver"));
+  });
+
+  const runBtn = Array.from(document.querySelectorAll("button")).find((b) => (b.textContent || "").trim() === "실행");
+  const input = document.querySelector('input[type="text"], textarea');
+  const logBox = Array.from(document.querySelectorAll("pre, code, div")).find((el) => (el.textContent || "").includes("[SYSTEM]"));
+  if (!runBtn || !input) return;
+
+  runBtn.addEventListener("click", async (e) => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const prompt = (input.value || "").trim();
+    const baseUrl = (localStorage.getItem(KEY_URL) || "http://127.0.0.1:8765").replace(/\/+$/, "");
+    const token = localStorage.getItem(KEY_TOKEN) || "";
+    if (!prompt) return;
+
+    const append = (line) => {
+      if (!logBox) return;
+      logBox.textContent += `\n${line}`;
+      logBox.scrollTop = logBox.scrollHeight;
+    };
+
+    append(`[BRIDGE] POST ${baseUrl}/run (${activeProfile})`);
+    try {
+      const res = await fetch(`${baseUrl}/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Hyeon-Token": token },
+        body: JSON.stringify({ prompt, profile: activeProfile }),
+      });
+      const data = await res.json();
+      append(data.stdout || data.stderr || data.error || JSON.stringify(data));
+    } catch (err) {
+      append(`[ERROR] ${err.message}`);
+    }
+  }, true);
+})();
+</script>
 </body>
 </html>
