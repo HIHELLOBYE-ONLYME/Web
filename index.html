@@ -362,8 +362,6 @@
     const navButtons = document.querySelectorAll('.nav-item');
     const logoBtn = document.getElementById('logoBtn');
     const clearLogBtn = document.getElementById('clearLogBtn');
-    const searchToggleBtn = document.getElementById('searchToggleBtn');
-    const searchBar = document.getElementById('searchBar');
     const searchCloseBtn = document.getElementById('searchCloseBtn');
     const quickSearchInput = document.getElementById('quickSearchInput');
     const statusLinkBtn = document.getElementById('statusLinkBtn');
@@ -455,13 +453,6 @@
     });
 
     // 검색 바 토글
-    searchToggleBtn.addEventListener('click', () => {
-      searchBar.classList.toggle('hidden');
-      if (!searchBar.classList.contains('hidden')) {
-        quickSearchInput.focus();
-      }
-    });
-    searchCloseBtn.addEventListener('click', () => searchBar.classList.add('hidden'));
     quickSearchInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         const q = quickSearchInput.value.trim().toLowerCase();
