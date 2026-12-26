@@ -266,8 +266,7 @@
       </select>
       <button id="cadBuildBtn" type="button" class="flex-1 rounded-lg bg-apple-text px-3 py-1.5 text-xs font-medium text-white">3D 반영</button>
     </div>
-    <pre id="cadJsonOut" class="h-24 overflow-auto rounded-xl bg-[#1d1d1f] p-3 font-mono text-[11px] text-emerald-300"></pre>
-  </aside>
+    </aside>
 </section>
   </main>
 
@@ -775,7 +774,30 @@ if (host && section) {
   const main = document.querySelector("main");
   if (!cad || !main) return;
 
-  const activate3DOnly = () => {
+  let welcome = document.getElementById("welcomeBanner");
+  if (!welcome) {
+    welcome = document.createElement("section");
+    welcome.id = "welcomeBanner";
+    welcome.className = "mx-auto my-12 max-w-xl rounded-3xl border border-black/10 bg-apple-surface px-8 py-14 text-center shadow-sm";
+    welcome.innerHTML = `
+      <h1 class="text-3xl font-semibold tracking-tight text-apple-text">환영합니다.</h1>
+      <p class="mt-3 text-sm text-apple-muted">2D 도면(PDF·이미지)을 불러와 3D 형상으로 확인하세요.</p>
+      <button id="enter3dBtn" type="button" class="mt-6 rounded-full bg-apple-blue px-6 py-2.5 text-sm font-medium text-white hover:bg-apple-blueHover">
+        3D View 열기
+      </button>
+    `;
+    main.prepend(welcome);
+  }
+
+  const showWelcome = () => {
+    Array.from(main.children).forEach((el) => {
+      if (el.tagName === "SCRIPT") return;
+      el.classList.toggle("hidden", el !== welcome);
+    });
+    cad.classList.remove("grid");
+  };
+
+  const show3DView = () => {
     Array.from(main.children).forEach((el) => {
       if (el.tagName === "SCRIPT") return;
       el.classList.toggle("hidden", el !== cad);
@@ -785,26 +807,40 @@ if (host && section) {
     window.dispatchEvent(new Event("resize"));
   };
 
-  // 헤더 로고 클릭 시 채팅/워크스페이스 전환 차단
+  document.getElementById("enter3dBtn")?.addEventListener("click", show3DView);
+  document.querySelector('[data-tab="view3d"]')?.addEventListener("click", show3DView);
+
   const header = document.querySelector("header");
   if (header) {
     header.addEventListener("click", (e) => {
       const target = e.target.closest("a, button");
-      if (!target) return;
-      if (!target.dataset.tab) {
-        e.preventDefault();
-        e.stopPropagation();
-        activate3DOnly();
-      }
+      if (!target || target.dataset.tab) return;
+      e.preventDefault();
+      e.stopPropagation();
+      showWelcome();
     }, true);
   }
 
-  document.querySelector('[data-tab="view3d"]')?.addEventListener("click", activate3DOnly);
+  const bgInput = document.getElementById("cadBgColor");
+  const host = document.getElementById("cadCanvasHost");
+  const applyBg = () => {
+    const hex = bgInput?.value || "#14171c";
+    localStorage.setItem("hyeon_viewport_bg", hex);
+    if (host) host.style.backgroundColor = hex;
+    window.dispatchEvent(new CustomEvent("hyeon:viewport-bg", { detail: { hex } }));
+  };
+  if (bgInput) {
+    const savedBg = localStorage.getItem("hyeon_viewport_bg");
+    if (savedBg) bgInput.value = savedBg;
+    bgInput.addEventListener("input", applyBg);
+    bgInput.addEventListener("change", applyBg);
+  }
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => setTimeout(activate3DOnly, 0), { once: true });
+    document.addEventListener("DOMContentLoaded", () => { showWelcome(); applyBg(); }, { once: true });
   } else {
-    setTimeout(activate3DOnly, 0);
+    showWelcome();
+    applyBg();
   }
 })();
 </script>
