@@ -362,8 +362,7 @@
     const navButtons = document.querySelectorAll('.nav-item');
     const logoBtn = document.getElementById('logoBtn');
     const clearLogBtn = document.getElementById('clearLogBtn');
-    const quickSearchInput = document.getElementById('quickSearchInput');
-    const statusLinkBtn = document.getElementById('statusLinkBtn');
+        const statusLinkBtn = document.getElementById('statusLinkBtn');
     const statusModal = document.getElementById('statusModal');
     const closeModalBtn = document.getElementById('closeModalBtn');
     const confirmModalBtn = document.getElementById('confirmModalBtn');
@@ -450,20 +449,7 @@
       }, 300);
       promptInput.value = '';
     });
-
-    // 검색 바 토글
-    quickSearchInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        const q = quickSearchInput.value.trim().toLowerCase();
-        if (q.includes('aveva') || q.includes('navis') || q.includes('kutei')) renderTab('aveva');
-        else if (q.includes('you') || q.includes('short')) renderTab('youtube');
-        else if (q.includes('naver') || q.includes('store') || q.includes('sourc')) renderTab('smartstore');
-        searchBar.classList.add('hidden');
-        quickSearchInput.value = '';
-      }
-    });
-
-    // 모달 열기/닫기
+// 모달 열기/닫기
     const closeModal = () => {
       statusModal.classList.add('hidden');
       statusModal.classList.remove('flex');
