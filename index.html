@@ -3,38 +3,28 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hyeon — 3D View</title>
+  <title>Hyeon</title>
   <script src="https://cdn.tailwindcss.com"></script>
 </head>
-<body class="min-h-screen bg-[#f5f5f7] text-[#1d1d1f]">
-  <header class="sticky top-0 z-20 border-b border-black/10 bg-white/90 backdrop-blur">
-    <div class="mx-auto flex max-w-6xl items-center justify-between px-5 py-3">
-      <button id="brandLogoBtn" type="button" class="text-lg font-semibold tracking-tight text-[#1d1d1f]">
-        Hyeon
-      </button>
-      <nav aria-label="주요 메뉴">
-        <button id="nav3dBtn" type="button" class="rounded-full bg-[#0071e3] px-4 py-1.5 text-xs font-medium text-white">
-          3D View
-        </button>
-      </nav>
+<body class="min-h-screen bg-white text-[#1d1d1f]">
+  <header class="border-b border-black/10 bg-white">
+    <div class="mx-auto flex h-14 max-w-6xl items-center justify-between px-6">
+      <button id="brandLogoBtn" type="button" class="text-base font-semibold tracking-tight">Hyeon</button>
+      <button id="nav3dBtn" type="button" class="text-sm font-medium text-[#1d1d1f] hover:text-[#0071e3]">3D View</button>
     </div>
   </header>
 
-  <main class="mx-auto max-w-6xl px-5 py-8">
-    <section id="welcomeBanner" class="mx-auto my-12 max-w-xl rounded-3xl border border-black/10 bg-white px-8 py-14 text-center shadow-sm">
-      <h1 class="text-3xl font-semibold tracking-tight">환영합니다.</h1>
-      <p class="mt-3 text-sm text-[#6e6e73]">2D 도면(이미지·PDF)을 불러와 3D 형상으로 확인하세요.</p>
-      <button id="enter3dBtn" type="button" class="mt-6 rounded-full bg-[#0071e3] px-6 py-2.5 text-sm font-medium text-white hover:bg-[#0062c4]">
-        3D View 열기
-      </button>
+  <main class="mx-auto max-w-6xl px-6">
+    <section id="welcomeScreen" class="flex min-h-[calc(100vh-3.5rem)] items-center justify-center">
+      <h1 class="text-2xl font-medium tracking-tight text-[#1d1d1f]">환영합니다.</h1>
     </section>
 
-    <section id="cadWorkspace" class="hidden grid-cols-1 gap-4 lg:grid-cols-12">
+    <section id="cadWorkspace" class="hidden grid-cols-1 gap-4 py-6 lg:grid-cols-12">
       <div class="overflow-hidden rounded-2xl border border-black/10 bg-[#14171c] text-white lg:col-span-7">
         <div class="flex items-center justify-between border-b border-white/10 px-4 py-2.5 text-xs">
-          <span class="font-mono text-zinc-300">Viewport · Drag Orbit / Wheel Zoom</span>
+          <span class="font-mono text-zinc-300">Viewport</span>
           <div class="flex items-center gap-2">
-            <input id="cadBgColor" type="color" value="#14171c" title="Viewport 배경 색상" class="h-6 w-8 cursor-pointer rounded border border-white/20 bg-transparent p-0" />
+            <input id="cadBgColor" type="color" value="#14171c" title="배경 색상" class="h-6 w-8 cursor-pointer rounded border border-white/20 bg-transparent p-0" />
             <button id="cadWireBtn" type="button" class="rounded bg-white/10 px-2.5 py-1 hover:bg-white/20">와이어</button>
             <button id="cadResetBtn" type="button" class="rounded bg-white/10 px-2.5 py-1 hover:bg-white/20">리셋</button>
           </div>
@@ -42,7 +32,7 @@
         <div id="cadCanvasHost" class="h-[460px] w-full"></div>
       </div>
 
-      <aside class="space-y-3 rounded-2xl border border-black/10 bg-white p-4 lg:col-span-5">
+      <aside class="space-y-3 rounded-2xl border border-black/10 bg-[#fafafa] p-4 lg:col-span-5">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-semibold">2D 도면 불러오기</h2>
           <label class="cursor-pointer rounded-full bg-[#0071e3] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#0062c4]">
@@ -51,24 +41,24 @@
           </label>
         </div>
 
-        <div class="overflow-hidden rounded-xl border border-black/10 bg-[#fafafa] p-2">
+        <div class="overflow-hidden rounded-xl border border-black/10 bg-white p-2">
           <canvas id="cadPreviewCanvas" class="max-h-44 w-full object-contain"></canvas>
         </div>
 
-        <div class="space-y-2 rounded-xl border border-black/10 bg-[#fafafa] p-3 text-xs">
+        <div class="space-y-2 rounded-xl border border-black/10 bg-white p-3 text-xs">
           <div class="flex items-center justify-between gap-2">
-            <span class="font-semibold">Gemini API 연결</span>
-            <select id="geminiModel" class="rounded-lg border border-black/15 bg-white px-2 py-1 font-mono text-[11px]">
+            <span class="font-semibold">Gemini API</span>
+            <select id="geminiModel" class="rounded-lg border border-black/15 bg-[#fafafa] px-2 py-1 font-mono text-[11px]">
               <option value="gemini-2.5-flash">gemini-2.5-flash</option>
               <option value="gemini-2.5-pro">gemini-2.5-pro</option>
               <option value="gemini-2.0-flash">gemini-2.0-flash</option>
             </select>
           </div>
           <div class="flex gap-1.5">
-            <input id="geminiApiKey" type="password" placeholder="AI Studio API Key (브라우저 저장)" class="flex-1 rounded-lg border border-black/15 bg-white px-2.5 py-1.5 font-mono text-[11px]" />
+            <input id="geminiApiKey" type="password" placeholder="API Key (로컬 저장)" class="flex-1 rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1.5 font-mono text-[11px]" />
             <button id="geminiAnalyzeBtn" type="button" class="rounded-lg bg-[#0071e3] px-3 py-1.5 font-medium text-white hover:bg-[#0062c4]">도면 해석</button>
           </div>
-          <div id="geminiStatus" class="text-[11px] text-[#6e6e73]">키 미입력 시 수동 치수/로컬 추정 사용</div>
+          <div id="geminiStatus" class="text-[11px] text-[#6e6e73]">대기 중</div>
         </div>
 
         <div class="grid grid-cols-3 gap-2 text-xs">
@@ -105,7 +95,7 @@
 
     pdfjsLib.GlobalWorkerOptions.workerSrc = "https://esm.sh/pdfjs-dist@4.8.69/build/pdf.worker.min.mjs";
 
-    const welcomeEl = document.getElementById("welcomeBanner");
+    const welcomeEl = document.getElementById("welcomeScreen");
     const cadEl = document.getElementById("cadWorkspace");
     const host = document.getElementById("cadCanvasHost");
     const preview = document.getElementById("cadPreviewCanvas");
@@ -124,21 +114,21 @@
     const statusEl = document.getElementById("geminiStatus");
 
     const scene = new THREE.Scene();
-    const initialBg = localStorage.getItem("hyeon_viewport_bg") || "#14171c";
-    bgInput.value = initialBg;
-    scene.background = new THREE.Color(initialBg);
+    const savedBg = localStorage.getItem("hyeon_viewport_bg") || "#14171c";
+    bgInput.value = savedBg;
+    scene.background = new THREE.Color(savedBg);
 
-    const camera = new THREE.PerspectiveCamera(42, Math.max(host.clientWidth, 1) / 460, 0.1, 2000);
+    const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 2000);
     camera.position.set(130, 110, 140);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setSize(Math.max(host.clientWidth, 1), 460);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     host.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+    scene.add(new THREE.AmbientLight(0xffffff, 0.9));
     const dir = new THREE.DirectionalLight(0xffffff, 1.4);
     dir.position.set(120, 180, 100);
     scene.add(dir);
@@ -147,6 +137,16 @@
     let meshGroup = new THREE.Group();
     let wireframe = false;
     scene.add(meshGroup);
+
+    function resizeViewport() {
+      const w = Math.max(host.clientWidth, 1);
+      const h = 460;
+      renderer.setSize(w, h, false);
+      renderer.domElement.style.width = "100%";
+      renderer.domElement.style.height = `${h}px`;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
 
     function buildMesh() {
       scene.remove(meshGroup);
@@ -196,14 +196,10 @@
       welcomeEl.classList.add("hidden");
       cadEl.classList.remove("hidden");
       cadEl.classList.add("grid");
-      const width = Math.max(host.clientWidth, 1);
-      renderer.setSize(width, 460);
-      camera.aspect = width / 460;
-      camera.updateProjectionMatrix();
+      requestAnimationFrame(() => resizeViewport());
     }
 
     document.getElementById("brandLogoBtn").addEventListener("click", showWelcome);
-    document.getElementById("enter3dBtn").addEventListener("click", show3DView);
     document.getElementById("nav3dBtn").addEventListener("click", show3DView);
 
     bgInput.addEventListener("input", () => {
@@ -249,9 +245,9 @@
     analyzeBtn.addEventListener("click", async () => {
       const key = apiKeyInput.value.trim();
       const model = modelSelect.value;
-      if (!key) return (statusEl.textContent = "API 키를 먼저 입력하세요.");
-      if (!preview.width || !preview.height) return (statusEl.textContent = "먼저 도면(이미지/PDF)을 불러오세요.");
-      statusEl.textContent = `${model} 해석 중...`;
+      if (!key) return (statusEl.textContent = "API 키를 입력하세요.");
+      if (!preview.width || !preview.height) return (statusEl.textContent = "도면을 먼저 불러오세요.");
+      statusEl.textContent = "해석 중...";
       try {
         const base64 = preview.toDataURL("image/png").split(",")[1];
         const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, {
@@ -273,18 +269,14 @@
         if (Number(parsed.depth) > 0) dInput.value = Math.round(Number(parsed.depth));
         if (Number(parsed.height) > 0) hInput.value = Math.round(Number(parsed.height));
         buildMesh();
-        statusEl.textContent = `${model} 반영 완료`;
+        statusEl.textContent = "반영 완료";
       } catch (err) {
         statusEl.textContent = `오류: ${err.message}`;
       }
     });
 
     window.addEventListener("resize", () => {
-      if (cadEl.classList.contains("hidden")) return;
-      const width = Math.max(host.clientWidth, 1);
-      renderer.setSize(width, 460);
-      camera.aspect = width / 460;
-      camera.updateProjectionMatrix();
+      if (!cadEl.classList.contains("hidden")) resizeViewport();
     });
 
     buildMesh();
