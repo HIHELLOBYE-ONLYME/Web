@@ -541,19 +541,7 @@
   let activeProfile = "aveva";
 
   function openWorkspace() {
-    gate.style.display = "none";
-    const header = document.querySelector("header, nav");
-    if (header && !document.getElementById("hyeonLogoutBtn")) {
-      const btn = document.createElement("button");
-      btn.id = "hyeonLogoutBtn";
-      btn.textContent = "로그아웃";
-      btn.style.cssText = "margin-left:12px;padding:6px 10px;border-radius:8px;border:1px solid #d1d5db;background:#fff;color:#111827;font-size:12px;cursor:pointer;";
-      btn.onclick = () => {
-        userInput.value = "";
-        passInput.value = "";
-        msg.textContent = "";
-        gate.style.display = "flex";
-      };
+    gate.style.display = "none";;
       header.appendChild(btn);
     }
   }
