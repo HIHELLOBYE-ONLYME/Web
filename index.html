@@ -13,7 +13,7 @@
 </head>
 <body class="flex min-h-screen flex-col bg-white text-[#1d1d1f]">
     <header class="shrink-0 border-b border-black/10 bg-white">
-    <div class="mx-auto grid h-14 max-w-6xl grid-cols-3 items-center px-6">
+    <div class="grid h-14 w-full grid-cols-3 items-center px-6">
       <div class="justify-self-start">
         <button id="brandLogoBtn" type="button" class="text-base font-semibold tracking-tight text-[#1d1d1f]">Hyeon</button>
       </div>
@@ -24,11 +24,11 @@
     </div>
   </header>
 
-  <main class="mx-auto flex w-full max-w-6xl flex-1 flex-col px-6">
+  <main class="flex w-full flex-1 flex-col px-6">
     <section id="welcomeScreen" class="flex flex-1 items-center justify-center"><h1 class="text-3xl font-medium tracking-tight text-[#1d1d1f]">환영합니다.</h1></section>
 
-    <section id="cadWorkspace" class="hidden flex-1 grid-cols-1 gap-4 py-6 lg:grid-cols-12">
-      <div class="flex flex-col overflow-hidden rounded-2xl border border-black/10 bg-[#14171c] text-white lg:col-span-7">
+    <section id="cadWorkspace" class="hidden flex-1 grid-cols-1 gap-4 py-6 lg:grid-cols-[minmax(0,1fr)_420px]">
+      <div class="flex flex-col overflow-hidden rounded-2xl border border-black/10 bg-[#14171c] text-white">
         <div class="flex items-center justify-between border-b border-white/10 px-4 py-2.5 text-xs">
           <span class="font-mono text-zinc-300">Viewport</span>
           <div class="flex items-center gap-2">
@@ -40,7 +40,7 @@
         <div id="cadCanvasHost" class="relative min-h-[460px] w-full flex-1"></div>
       </div>
 
-      <aside class="space-y-3 rounded-2xl border border-black/10 bg-[#fafafa] p-4 lg:col-span-5">
+      <aside class="space-y-3 rounded-2xl border border-black/10 bg-[#fafafa] p-4">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-semibold">2D 도면 불러오기</h2>
           <label class="cursor-pointer rounded-full bg-[#0071e3] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#0062c4]">
@@ -56,13 +56,13 @@
         <div class="space-y-2 rounded-xl border border-black/10 bg-white p-3 text-xs">
           <div class="flex items-center justify-between gap-2">
             <span class="font-semibold">로컬 AI (Ollama)</span>
-            <input id="ollamaModel" value="qwen3-vl:8b" aria-label="모델 이름" class="w-36 rounded-lg border border-black/15 bg-[#fafafa] px-2 py-1 font-mono text-[11px]" />
+            <input id="ollamaModel" value="qwen2.5vl:7b" aria-label="모델 이름" class="w-36 rounded-lg border border-black/15 bg-[#fafafa] px-2 py-1 font-mono text-[11px]" />
           </div>
           <button id="analyzeBtn" type="button" class="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0071e3] px-3 py-1.5 font-medium text-white transition hover:bg-[#0062c4] active:scale-95"><span id="analyzeSpinner" class="hidden h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white"></span><span id="analyzeLabel">도면 해석</span></button>
           <div id="analyzeStatus" role="status" class="text-[11px] text-[#6e6e73]">대기 중</div>
         </div>
 
-        <div id="basicFields" class="grid grid-cols-3 gap-2 text-xs">
+        <div id="basicFields" class="hidden">
           <label class="space-y-1">
             <span class="text-[#6e6e73]">폭/외경</span>
             <input id="cadW" type="number" value="80" min="10" max="400" class="w-full rounded-lg border border-black/15 bg-white px-2 py-1.5 font-mono" />
@@ -82,7 +82,7 @@
         <div id="buildStatus" role="status" class="min-h-4 text-[11px] text-[#6e6e73]"></div>
 
         <div class="flex gap-2">
-          <select id="cadShape" class="rounded-lg border border-black/15 bg-white px-2.5 py-1.5 text-xs">
+          <select id="cadShape" class="hidden rounded-lg border border-black/15 bg-white px-2.5 py-1.5 text-xs">
             <option value="extrude_hole">관통홀 블록</option>
             <option value="flange">원형 플랜지</option>
             <option value="bracket">L-브래킷</option>
@@ -118,7 +118,6 @@
     const modelInput = document.getElementById("ollamaModel");
     const analyzeBtn = document.getElementById("analyzeBtn");
     const statusEl = document.getElementById("analyzeStatus");
-    const basicFields = document.getElementById("basicFields");
     const hingeFields = document.getElementById("hingeFields");
     let pdfText = "";
 
@@ -135,16 +134,9 @@
     for (const [key, name, value, assumed] of HINGE) {
       const label = document.createElement("label");
       label.className = "space-y-1";
-      label.innerHTML = `<span class="text-[#6e6e73]">${name}${assumed ? " (가정)" : ""}</span><input type="number" step="0.1" min="0" value="${value}" class="w-full rounded-lg border border-black/15 bg-white px-2 py-1.5 font-mono" />`;
+      label.innerHTML = `<span class="text-[#6e6e73]">${name}${assumed ? " (가정)" : ""}</span><input type="number" step="0.1" min="0" value="" class="w-full rounded-lg border border-black/15 bg-white px-2 py-1.5 font-mono" />`;
       hingeInputs[key] = label.querySelector("input");
       hingeFields.appendChild(label);
-    }
-
-    function toggleFields() {
-      const hinge = shapeSel.value === "hinge";
-      basicFields.classList.toggle("hidden", hinge);
-      hingeFields.classList.toggle("hidden", !hinge);
-      hingeFields.classList.toggle("grid", hinge);
     }
 
     const scene = new THREE.Scene();
@@ -197,8 +189,8 @@
       };
       const op = (a, b, type) => { const r = csg.evaluate(a, b, type); r.updateMatrixWorld(); return r; };
       const box = (x0, x1, y0, y1) => brush(new THREE.BoxGeometry(x1 - x0, y1 - y0, T), (x0 + x1) / 2, (y0 + y1) / 2, T / 2);
-      const cyl = (r, y0, y1) => brush(new THREE.CylinderGeometry(r, r, y1 - y0, 64), 0, (y0 + y1) / 2, R);
-      const zCyl = (rBottom, rTop, z0, z1, x, y) => brush(new THREE.CylinderGeometry(rTop, rBottom, z1 - z0, 48).rotateX(Math.PI / 2), x, y, (z0 + z1) / 2);
+      const cyl = (r, y0, y1) => brush(new THREE.CylinderGeometry(r, r, y1 - y0, 20), 0, (y0 + y1) / 2, R);
+      const zCyl = (rBottom, rTop, z0, z1, x, y) => brush(new THREE.CylinderGeometry(rTop, rBottom, z1 - z0, 16).rotateX(Math.PI / 2), x, y, (z0 + z1) / 2);
 
       const r = Math.max(0.01, Math.min(p.corner_r, W / 4, L / 4));
       const s = new THREE.Shape();
@@ -207,7 +199,7 @@
       s.absarc(-hw + r, hl - r, r, Math.PI / 2, Math.PI);
       s.absarc(-hw + r, -hl + r, r, Math.PI, Math.PI * 1.5);
       s.absarc(hw - r, -hl + r, r, Math.PI * 1.5, Math.PI * 2);
-      const plate = brush(new THREE.ExtrudeGeometry(s, { depth: T, bevelEnabled: false, curveSegments: 16 }));
+      const plate = brush(new THREE.ExtrudeGeometry(s, { depth: T, bevelEnabled: false, curveSegments: 3 }));
 
       const segs = [[-hl, -hl + p.seg_end], [-p.seg_mid / 2, p.seg_mid / 2], [hl - p.seg_end, hl]];
       const depth = (p.csk_d - p.hole_d) / 2; // 90도 접시머리
@@ -226,8 +218,8 @@
       const headLength = p.head_flat + p.head_fillet;
       const f = Math.min(p.head_fillet, R - 0.01);
       const profile = [new THREE.Vector2(0, 0), new THREE.Vector2(R, 0)];
-      for (let i = 0; i <= 8; i++) {
-        const a = (i / 8) * Math.PI / 2;
+      for (let i = 0; i <= 2; i++) {
+        const a = (i / 2) * Math.PI / 2;
         profile.push(new THREE.Vector2(R - f + f * Math.cos(a), headLength - f + f * Math.sin(a)));
       }
       profile.push(new THREE.Vector2(0, headLength));
@@ -237,23 +229,45 @@
       const add = (geometry, color) => { const m = new THREE.Mesh(geometry, material(color)); group.add(m); return m; };
       add(leaf(-1, [segs[0], segs[2]], [segs[1]]).geometry, 0x38bdf8);
       add(leaf(1, [segs[1]], [segs[0], segs[2]]).geometry, 0xf59e0b);
-      add(new THREE.CylinderGeometry(p.bore_d / 2 - 0.1, p.bore_d / 2 - 0.1, 2 * end, 48), 0x9ca3af).position.set(0, 0, R);
-      add(new THREE.LatheGeometry(profile, 48), 0x9ca3af).position.set(0, end, R);
-      const tail = add(new THREE.LatheGeometry(profile, 48), 0x9ca3af);
+      add(new THREE.CylinderGeometry(p.bore_d / 2 - 0.1, p.bore_d / 2 - 0.1, 2 * end, 20), 0x9ca3af).position.set(0, 0, R);
+      add(new THREE.LatheGeometry(profile, 20), 0x9ca3af).position.set(0, end, R);
+      const tail = add(new THREE.LatheGeometry(profile, 20), 0x9ca3af);
       tail.position.set(0, -end, R);
       tail.rotation.z = Math.PI;
       group.rotation.x = -Math.PI / 2;
       return group;
     }
 
+    let built = false;
+    const missingHinge = () => HINGE.filter(([key]) => hingeInputs[key].value === "").map((h) => h[1]);
+
+    // 이전 결과가 새 결과로 보이지 않도록 화면과 치수를 비웁니다.
+    function clearResult() {
+      for (const el of Object.values(hingeInputs)) { el.value = ""; el.style.borderColor = ""; }
+      scene.remove(meshGroup);
+      meshGroup = new THREE.Group();
+      built = false;
+      hingeFields.classList.add("hidden");
+      hingeFields.classList.remove("grid");
+      document.getElementById("buildStatus").textContent = "";
+    }
+
     function buildMesh() {
+      built = true;
+      // 경첩이 만들어지면 치수 칸을 보여줍니다.
+      hingeFields.classList.toggle("hidden", shapeSel.value !== "hinge");
+      hingeFields.classList.toggle("grid", shapeSel.value === "hinge");
       scene.remove(meshGroup);
       meshGroup = new THREE.Group();
       const w = Math.max(10, Number(wInput.value) || 80);
       const d = Math.max(4, Number(dInput.value) || 44);
       const h = Math.max(4, Number(hInput.value) || 24);
       const mode = shapeSel.value;
-      toggleFields();
+      if (mode === "hinge" && missingHinge().length) {
+        meshGroup = new THREE.Group();
+        scene.add(meshGroup);
+        return;
+      }
       if (mode === "hinge") {
         const p = Object.fromEntries(Object.entries(hingeInputs).map(([k, el]) => [k, Number(el.value)]));
         meshGroup = buildHinge(p, wireframe);
@@ -270,7 +284,7 @@
         const hole = new THREE.Path();
         hole.absarc(0, 0, inner, 0, Math.PI * 2, true);
         s.holes.push(hole);
-        const geo = new THREE.ExtrudeGeometry(s, { depth: h, bevelEnabled: false, curveSegments: 36 });
+        const geo = new THREE.ExtrudeGeometry(s, { depth: h, bevelEnabled: false, curveSegments: 8 });
         geo.rotateX(-Math.PI / 2);
         meshGroup.add(new THREE.Mesh(geo, mat));
       } else if (mode === "bracket") {
@@ -313,12 +327,14 @@
       localStorage.setItem("hyeon_viewport_bg", bgInput.value);
       scene.background = new THREE.Color(bgInput.value);
     });
-    wireBtn.addEventListener("click", () => { wireframe = !wireframe; buildMesh(); });
+    wireBtn.addEventListener("click", () => { wireframe = !wireframe; if (built) buildMesh(); });
     resetBtn.addEventListener("click", () => { camera.position.set(130, 110, 140); controls.update(); });
     const buildStatus = document.getElementById("buildStatus");
     const snapshot = () => JSON.stringify([shapeSel.value, wInput.value, dInput.value, hInput.value, Object.values(hingeInputs).map((el) => el.value)]);
-    let builtSnapshot = snapshot();
+    let builtSnapshot = null; // 처음에는 아무것도 띄우지 않습니다.
     buildBtn.addEventListener("click", () => {
+      if (!built) return (buildStatus.textContent = "먼저 도면을 불러와 '도면 해석'을 눌러 주세요.");
+      if (shapeSel.value === "hinge" && missingHinge().length) return (buildStatus.textContent = `빈 칸을 도면 보고 채워 주세요: ${missingHinge().join(", ")}`);
       buildBtn.disabled = true;
       buildBtn.textContent = "만드는 중...";
       // 버튼 표시가 먼저 그려지도록 잠깐 뒤에 계산합니다.
@@ -337,7 +353,7 @@
         }
       }, 50);
     });
-    shapeSel.addEventListener("change", buildMesh);
+    shapeSel.addEventListener("change", () => { if (built) buildMesh(); });
 
     async function drawSource(file) {
       const ctx = preview.getContext("2d");
@@ -367,7 +383,7 @@
 
     fileInput.addEventListener("change", (e) => {
       const f = e.target.files?.[0];
-      if (f) drawSource(f);
+      if (f) { clearResult(); statusEl.textContent = "대기 중"; drawSource(f); }
     });
 
     localStorage.removeItem("hyeon_gemini_key"); // 예전에 저장한 API 키 삭제
@@ -404,8 +420,9 @@
       small.height = Math.round(preview.height * scale);
       small.getContext("2d").drawImage(preview, 0, 0, small.width, small.height);
 
+      clearResult();
       running = new AbortController();
-      const timeout = setTimeout(() => running.abort("timeout"), 10 * 60 * 1000);
+      const timeout = setTimeout(() => running.abort("timeout"), 5 * 60 * 1000);
       const started = Date.now();
       let received = 0;
       const tick = () => {
@@ -427,7 +444,7 @@
             stream: true,
             think: false,
             format: schema,
-            options: { temperature: 0, num_ctx: 8192 },
+            options: { temperature: 0, num_ctx: 8192, num_predict: 800 }, // 답 길이 상한
             messages: [{ role: "user", content: prompt, images: [small.toDataURL("image/png").split(",")[1]] }]
           })
         });
@@ -448,29 +465,53 @@
             thinking += chunk.message?.thinking || "";
           }
           received = content.length + thinking.length;
+          if (thinking.length > 3000) {
+            running.abort("thinking");
+            break;
+          }
           if (done) break;
         }
-        // 일부 Ollama 버전은 qwen3-vl 의 답을 thinking 쪽에 담아 보냅니다.
-        const json = (content.trim() || thinking).match(/\{[\s\S]*\}/);
-        if (!json) throw new Error("모델이 치수를 돌려주지 않았습니다. 다시 시도해 주세요.");
-        const parsed = JSON.parse(json[0]);
-        if (["extrude_hole", "flange", "bracket", "hinge"].includes(parsed.shape)) shapeSel.value = parsed.shape;
-        toggleFields();
-        const hinge = shapeSel.value === "hinge";
-        const targets = hinge
-          ? HINGE.filter((h) => !h[3]).map((h) => [hingeInputs[h[0]], parsed["hinge_" + h[0]]])
-          : Object.entries(basic).map(([k, el]) => [el, parsed[k]]);
-        let missed = 0;
-        for (const [el, value] of targets) {
-          const ok = Number(value) > 0;
-          if (ok) el.value = Number(value);
-          else missed++;
-          el.style.borderColor = ok ? "" : "#f59e0b";
+        if (running.signal.aborted) throw new Error("aborted");
+        const answer = content.trim() || thinking;
+        let parsed;
+        try {
+          parsed = JSON.parse(answer.match(/\{[\s\S]*\}/)[0]);
+        } catch {
+          // 답이 중간에 잘려도 "이름": 값 형태는 건집니다.
+          parsed = Object.fromEntries([...answer.matchAll(/"(\w+)"\s*:\s*(?:"(\w+)"|(\d+(?:\.\d+)?)(?=\s*[,}\n]))/g)].map((m) => [m[1], m[2] ?? Number(m[3])]));
         }
-        statusEl.textContent = `읽기 완료 (${Math.round((Date.now() - started) / 1000)}초). 치수를 확인한 뒤 '3D 반영'을 누르세요.${missed ? ` 주황색 ${missed}칸은 못 읽어 이전 값입니다.` : ""}`;
+        if (!["extrude_hole", "flange", "bracket", "hinge"].includes(parsed.shape)) throw new Error("모델이 형상을 알려주지 않았습니다. 다시 시도해 주세요.");
+        shapeSel.value = parsed.shape;
+        const seconds = Math.round((Date.now() - started) / 1000);
+        const valid = (v) => typeof v === "number" && v > 0;
+
+        if (parsed.shape !== "hinge") {
+          if (!Object.keys(basic).every((k) => valid(parsed[k]))) throw new Error(`치수를 다 읽지 못했습니다 (${seconds}초). 다시 시도해 주세요.`);
+          for (const [k, el] of Object.entries(basic)) el.value = parsed[k];
+          buildMesh();
+          statusEl.textContent = `읽기 완료 (${seconds}초). 3D에 반영했습니다.`;
+          return;
+        }
+        const targets = HINGE.filter((h) => !h[3]).map((h) => [h[0], parsed["hinge_" + h[0]]]);
+        const read = targets.filter(([, v]) => valid(v));
+        if (!read.length) throw new Error(`치수를 하나도 읽지 못했습니다 (${seconds}초). 다시 시도해 주세요.`);
+        for (const [key, v] of targets) {
+          hingeInputs[key].value = valid(v) ? v : "";
+          hingeInputs[key].style.borderColor = valid(v) ? "" : "#f59e0b";
+        }
+        // 도면에 없는 구멍 위치는 읽은 폭·길이에서 비례로 가정합니다.
+        const width = Number(hingeInputs.width.value), length = Number(hingeInputs.length.value);
+        const round = (v) => Math.round(v * 10) / 10;
+        if (width) { hingeInputs.corner_hole_x.value = round(width * 0.3675); hingeInputs.mid_hole_x.value = round(width * 0.175); }
+        if (length) hingeInputs.corner_hole_y.value = round(length / 3);
+        buildMesh();
+        const missing = missingHinge();
+        statusEl.textContent = `읽기 완료 (${seconds}초). 치수 ${targets.length}개 중 ${read.length}개를 읽었습니다.` +
+          (missing.length ? " 주황색 빈 칸을 채우고 '3D 반영'을 누르세요." : " 3D에 반영했습니다. 값이 도면과 맞는지 확인하세요.");
       } catch (err) {
-        statusEl.textContent = running.signal.reason === "cancel" ? "해석을 취소했습니다."
-          : running.signal.reason === "timeout" ? "10분 안에 끝나지 않아 중단했습니다. PowerShell 에서 'ollama ps' 결과를 확인해 주세요."
+        statusEl.textContent = running.signal.reason === "thinking" ? "이 모델은 생각이 너무 길어 중단했습니다. 모델 이름을 qwen2.5vl:7b 로 바꿔 주세요."
+          : running.signal.reason === "cancel" ? "해석을 취소했습니다."
+          : running.signal.reason === "timeout" ? "5분 안에 끝나지 않아 중단했습니다. PowerShell 에서 'ollama ps' 결과를 확인해 주세요."
           : err instanceof TypeError
           ? "Ollama에 연결할 수 없습니다. 실행 중인지, OLLAMA_ORIGINS 설정을 했는지 확인하세요."
           : `오류: ${err.message}`;
@@ -487,11 +528,46 @@
       if (!cadEl.classList.contains("hidden")) resizeViewport();
     }).observe(host);
 
-    buildMesh();
+    // 왼쪽 아래 좌표축 표시. 도면 기준(X 폭, Y 축 방향, Z 높이)입니다.
+    const axesScene = new THREE.Scene();
+    const axesCamera = new THREE.OrthographicCamera(-1.6, 1.6, 1.6, -1.6, 0.1, 10);
+    for (const [name, direction, color] of [["X", [1, 0, 0], "#ef4444"], ["Y", [0, 0, -1], "#22c55e"], ["Z", [0, 1, 0], "#3b82f6"]]) {
+      const dirVec = new THREE.Vector3(...direction);
+      axesScene.add(new THREE.ArrowHelper(dirVec, new THREE.Vector3(), 1, color, 0.3, 0.18));
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 64;
+      const ctx = canvas.getContext("2d");
+      ctx.font = "bold 48px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = color;
+      ctx.strokeStyle = "#000";
+      ctx.lineWidth = 6;
+      ctx.strokeText(name, 32, 34);
+      ctx.fillText(name, 32, 34);
+      const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), depthTest: false }));
+      label.position.copy(dirVec).multiplyScalar(1.3);
+      label.scale.set(0.55, 0.55, 1);
+      axesScene.add(label);
+    }
+    const viewSize = new THREE.Vector2();
+    renderer.autoClear = false;
+    function drawAxes() {
+      renderer.getSize(viewSize);
+      axesCamera.position.set(0, 0, 3).applyQuaternion(camera.quaternion);
+      axesCamera.quaternion.copy(camera.quaternion);
+      renderer.clearDepth();
+      renderer.setViewport(8, 8, 96, 96);
+      renderer.render(axesScene, axesCamera);
+      renderer.setViewport(0, 0, viewSize.x, viewSize.y);
+    }
+
     (function loop() {
       requestAnimationFrame(loop);
       controls.update();
+      renderer.clear();
       renderer.render(scene, camera);
+      drawAxes();
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
