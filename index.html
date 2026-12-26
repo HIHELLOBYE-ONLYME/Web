@@ -489,42 +489,48 @@
     <input id="hyeonBridgeUrl" type="hidden" value="http://127.0.0.1:8765">
     <input id="hyeonUser" type="text" placeholder="아이디 (최소 4자 이상)" autocomplete="off" required style="padding:10px 12px;border-radius:8px;border:1px solid #32323d;background:#0b0b0d;color:#fff;">
     <input id="hyeonPass" type="password" placeholder="비밀번호 (최소 4자 이상)" autocomplete="new-password" required style="padding:10px 12px;border-radius:8px;border:1px solid #32323d;background:#0b0b0d;color:#fff;">
-    <button type="submit" style="padding:11px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-weight:600;cursor:pointer;">로그인</button>
+    <button id="hyeonLoginBtn" type="submit" style="padding:11px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-weight:600;cursor:pointer;">로그인</button>
     <div id="hyeonAuthMsg" style="min-height:18px;font-size:12px;color:#f87171;"></div>
   </form>
 </div>
 <script>
 (function () {
-  const K_URL = "hyeon_bridge_url";
   const gate = document.getElementById("hyeonAuthGate");
-  gate.style.display = "flex";
   const form = document.getElementById("hyeonLoginForm");
   const msg = document.getElementById("hyeonAuthMsg");
-  const urlInput = document.getElementById("hyeonBridgeUrl");
   const userInput = document.getElementById("hyeonUser");
   const passInput = document.getElementById("hyeonPass");
+  if (!gate || !form) return;
 
-  let activeProfile = "aveva";
+  gate.style.setProperty("display", "flex", "important");
 
-  function openWorkspace() {
-    gate.style.display = "none";;
-      header.appendChild(btn);
+  function handleLogin(e) {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
     }
+    const u = (userInput ? userInput.value : "").trim();
+    const p = passInput ? passInput.value : "";
+    if (u === "1" && p === "1") {
+      if (msg) msg.textContent = "";
+      gate.style.setProperty("display", "none", "important");
+    } else if (u.length < 4 || p.length < 4) {
+      if (msg) msg.textContent = "아이디와 비밀번호는 최소 4자 이상 입력하세요.";
+    } else {
+      if (msg) msg.textContent = "아이디 또는 비밀번호가 일치하지 않습니다.";
+    }
+    return false;
   }
 
-  form.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const u = userInput.value.trim();
-    const p = passInput.value;
-    if (u === "1" && p === "1") {
-      msg.textContent = "";
-      openWorkspace();
-    } else if (u.length < 4 || p.length < 4) {
-      msg.textContent = "아이디와 비밀번호는 최소 4자 이상 입력하세요.";
-    } else {
-      msg.textContent = "아이디 또는 비밀번호가 일치하지 않습니다.";
-    }
-  });
+  form.addEventListener("submit", handleLogin, true);
+  form.onsubmit = handleLogin;
+})();
+</script>
+<script>
+(function () {
+  const K_URL = "hyeon_bridge_url";
+  const urlInput = document.getElementById("hyeonBridgeUrl");
+  let activeProfile = "aveva";
 
   document.querySelectorAll("header a, header button, nav a, nav button").forEach((el) => {
     const t = (el.textContent || "").toLowerCase();
@@ -541,7 +547,7 @@
       e.preventDefault();
       e.stopImmediatePropagation();
       const prompt = (input.value || "").trim();
-      const base = (urlInput.value || localStorage.getItem(K_URL) || "http://127.0.0.1:8765").replace(/\/+$/, "");
+      const base = ((urlInput && urlInput.value) || localStorage.getItem(K_URL) || "http://127.0.0.1:8765").replace(/\/+$/, "");
       if (!prompt) return;
       const append = (line) => {
         if (!logBox) return;
