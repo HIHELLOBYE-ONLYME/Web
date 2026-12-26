@@ -141,6 +141,7 @@
         <div id="valvePanel" class="hidden space-y-2 rounded-xl border border-black/10 bg-white p-3 text-xs">
             <details id="valveDims" class="space-y-2">
               <summary class="cursor-pointer select-none font-medium">치수 <span id="valveGuess" class="text-[#f59e0b]"></span></summary>
+              <p id="valveLayoutNote" class="mt-2 text-[11px] text-[#6e6e73]"></p>
               <div id="valveFields" class="mt-2 grid grid-cols-3 gap-2"></div>
               <p class="text-[11px]"><span class="text-[#2563eb]">■ 도면에서 읽음</span> · <span class="text-[#16a34a]">■ 직접 확인</span> · <span class="text-[#f59e0b]">■ 추정</span> <span class="text-[#6e6e73]">(칸에서 Enter = 확인)</span></p>
             </details>
@@ -199,7 +200,7 @@
     // 도면에 없는 치수 = 기준 치수의 몇 %. 위에서부터 차례로 계산합니다.
     const VALVE_RULE = {
       L: ["d", 25], pcd: ["d", 122], H1: ["d", 85], H2: ["d", 85], H3: ["d", 35], H4: ["d", 110],
-      od: ["pcd", 109], ftA: ["L", 20], ftB: ["L", 20], t: ["d", 10], e: ["d", 1.5], shaft: ["d", 12], ad: ["H4", 75]
+      od: ["pcd", 93], ftA: ["L", 20], ftB: ["L", 20], t: ["d", 10], shaft: ["d", 12], ad: ["H4", 75]
     };
     const HINGE_RULE = {
       thickness: ["width", 4], knuckle_od: ["width", 18], bore_d: ["width", 12.5], gap: ["width", 0.25],
@@ -411,6 +412,7 @@
     // 이전 결과가 새 결과로 보이지 않도록 화면과 치수를 비웁니다.
     const sectionBtn0 = document.getElementById("cadSectionBtn");
     let hideValve = () => {}; // 밸브 칸이 준비되면 채워집니다.
+    let locateParts = null, applyLayout = null;
     const MARK = { read: "#2563eb", ok: "#16a34a", guess: "#f59e0b" };
     // 추정(주황) 칸만 기준 치수에 맞춰 다시 계산합니다.
     function applyRules(rules, inputOf, onSet = () => {}) {
@@ -808,19 +810,19 @@
       if (server) headers.Authorization = `Bearer ${passwordInput.value.trim()}`;
       clearResult();
       running = new AbortController();
-      const timeout = setTimeout(() => running.abort("timeout"), 5 * 60 * 1000);
+      const timeout = setTimeout(() => running.abort("timeout"), 8 * 60 * 1000);
       const started = Date.now();
-      let received = 0, shapeName = "";
+      let received = 0, shapeName = "", stage = "";
       const tick = () => {
-        document.getElementById("analyzeLabel").textContent = `해석 중 … ${Math.round((Date.now() - started) / 1000)}초`;
+        document.getElementById("analyzeLabel").textContent = `해석 중 … ${stage}${Math.round((Date.now() - started) / 1000)}초`;
       };
       const timer = setInterval(tick, 1000);
       setBusy(true);
       statusEl.textContent = "";
       tick();
-      const ask = async (prompt, schema) => {
+      const ask = async (prompt, schema, image = small) => {
         received = 0;
-        if (pdfText) prompt += " Text extracted from the PDF: " + pdfText.slice(0, 4000);
+        if (pdfText && image === small) prompt += " Text extracted from the PDF: " + pdfText.slice(0, 4000);
         let res;
         for (let attempt = 0; ; attempt++) {
           res = await fetch(`${server || "http://localhost:11434"}/api/chat`, {
@@ -833,7 +835,7 @@
             think: false,
             format: schema,
             options: { temperature: 0, num_ctx: 8192, num_predict: 800 }, // 답 길이 상한
-            messages: [{ role: "user", content: prompt, images: [small.toDataURL("image/png").split(",")[1]] }]
+            messages: [{ role: "user", content: prompt, images: [image.toDataURL("image/png").split(",")[1]] }]
           })
         });
           // 중계 서버가 앞 요청을 정리하는 중이면 잠시 뒤 다시 보냅니다.
@@ -889,6 +891,22 @@
           if (found.butterfly === true) {
             showValve(found);
             statusEl.textContent = "";
+            // 치수로 먼저 만들고, 이어서 부품 위치를 도면에서 읽습니다.
+            const boxSchema = object({ found: { type: "boolean" }, bbox_2d: { type: "array", items: { type: "integer" }, minItems: 4, maxItems: 4 } });
+            const look = async (img, text) => {
+              const a = await ask(text + " Return JSON with found and bbox_2d [x1,y1,x2,y2] in pixels.", boxSchema, img);
+              const b = a.bbox_2d;
+              if (!a.found || !Array.isArray(b) || b.length !== 4) return null;
+              const box = [Math.max(0, Math.min(b[0], b[2])), Math.max(0, Math.min(b[1], b[3])),
+                Math.min(img.width, Math.max(b[0], b[2])), Math.min(img.height, Math.max(b[1], b[3]))];
+              return box[2] - box[0] > 5 && box[3] - box[1] > 5 ? box : null;
+            };
+            try {
+              applyLayout(await locateParts(preview, look, (n, total) => { stage = `위치 ${n}/${total} · `; tick(); }));
+            } catch (err) {
+              document.getElementById("valveLayoutNote").textContent = "부품 위치를 읽다가 멈춰 기본 배치를 썼습니다.";
+              console.warn(err);
+            }
             return;
           }
           statusEl.textContent = "지원하지 않는 도면입니다.";
@@ -948,7 +966,7 @@
       } catch (err) {
         statusEl.textContent = running.signal.reason === "thinking" ? "AI 답변이 너무 길어 중단했습니다. 다시 시도해 주세요."
           : running.signal.reason === "cancel" ? "해석을 취소했습니다."
-          : running.signal.reason === "timeout" ? "5분 안에 끝나지 않아 중단했습니다. PowerShell 에서 'ollama ps' 결과를 확인해 주세요."
+          : running.signal.reason === "timeout" ? "8분 안에 끝나지 않아 중단했습니다. PowerShell 에서 'ollama ps' 결과를 확인해 주세요."
           : err instanceof TypeError && server
           ? "AI 서버에 연결할 수 없습니다. 내 PC의 서버 창이 켜져 있는지, 주소가 맞는지 확인하세요."
           : err instanceof TypeError
@@ -1153,10 +1171,10 @@
     // ---- 간략 밸브 모델 ----
     // 좌표(도면 기준): X 폭, Y 배관(유체) 방향, Z 높이. 축은 Z, 디스크는 Z 를 중심으로 돕니다.
     const VALVE = [
-      ["d", "구경 ød", 300], ["L", "면간 L", 80], ["od", "몸체 외경", 440], ["ftA", "앞 플랜지 두께", 18], ["ftB", "뒤 플랜지 두께", 18], ["pcd", "PCD", 390],
-      ["t", "디스크 두께", 30], ["e", "축 편심(Y)", 10], ["shaft", "축 지름", 40],
+      ["d", "구경 ød", 300], ["L", "면간 L", 80], ["od", "몸체 외경", 363], ["ftA", "앞 플랜지 두께", 18], ["ftB", "뒤 플랜지 두께", 18], ["pcd", "PCD", 390],
+      ["t", "디스크 두께", 30], ["e", "축 편심(Y)", 0], ["shaft", "축 지름", 40],
       ["H1", "중심→바닥 H1", 260], ["H2", "중심→상부 H2", 300], ["H3", "브래킷 H3", 100], ["H4", "구동기 높이 H4", 300],
-      ["aw", "구동기 폭(X)", 500], ["ad", "구동기 깊이(Y)", 300], ["ax", "구동기 X 치우침", 100]
+      ["aw", "구동기 폭(X)", 465], ["ad", "구동기 깊이(Y)", 225], ["ax", "구동기 X 치우침", 100]
     ];
     const valveFields = document.getElementById("valveFields");
     const valvePanel = document.getElementById("valvePanel");
@@ -1179,6 +1197,13 @@
         const ok = input.value !== "" && Number.isFinite(value) && (["e", "ax"].includes(key) || value > 0);
         if (!ok) input.style.borderColor = "#ef4444";
         if (!ok) return;
+        if (key === "H4" && valve.H4 > 0) {
+          for (const other of ["aw", "ax", "ad"]) {
+            if (valveInput(other).dataset.mark === "guess" && other === "ad") continue;
+            valve[other] = Math.round(valve[other] * value / valve.H4);
+            valveInput(other).value = valve[other];
+          }
+        }
         valve[key] = value;
         if (key === "od") { delete valve.odA; delete valve.odB; }
         rescaleValve();
@@ -1205,9 +1230,21 @@
 
     // 이 모드의 좌표: x = 폭, y = 위(축 방향), z = 배관 방향. 원점은 배관 중심과 축이 만나는 높이입니다.
     const flangeThick = (side) => Math.min(valve[side > 0 ? "ftA" : "ftB"], valve.L * 0.45);
-    const barrelRadius = () => Math.min(valve.od / 2, valve.d / 2 + Math.max(10, (valve.od - valve.d) / 2 * 0.42));
+    const barrelRadius = () => Math.min(valve.od / 2, valve.d / 2 + Math.max(8, (valve.od - valve.d) / 2 * 0.25));
     const flangeOd = (side) => valve[side > 0 ? "odA" : "odB"] || valve.od;
     const SOLID_BORE = true; // 플랜지 안쪽을 메웁니다. false 로 바꾸면 구경이 다시 뚫립니다.
+    // 구동기 부품 위치: 가로 X 는 축 기준, 세로 Y 는 브래킷 윗면 기준, 앞뒤 Z 는 배관 방향(+ 앞).
+    // 값은 "구동기 높이 = 940" 기준의 위치. 도면에서 읽으면 v.layout 이 덮어씁니다.
+    const LAYOUT = { coverX0: -411, cylX0: 372, cylX1: 895, rodX1: 1044, cylR: 351, cylY: 494, cylZ: -136, hubX: -198, hubY: 113,
+      wheelZ: -530, wheelR: 405, regX: -199, regY: 535, regZ: 311, bw: 508, bd: 425 };
+    function actuatorLayout(v) {
+      const P = { ...LAYOUT, ...v.layout };
+      const sx = v.aw / (P.rodX1 - P.coverX0), sy = v.H4 / 940, sz = v.ad / (2 * P.cylR), top = v.H2 + v.H3;
+      const left = v.ax - v.aw / 2;
+      const X = (p) => left + (p - P.coverX0) * sx, Y = (p) => top + p * sy, Z = (p) => p * sz;
+      const cyl = { r: v.ad / 2, y: Y(P.cylY), z: Z(P.cylZ) };
+      return { P, sx, sy, sz, X, Y, Z, cyl, left, right: v.ax + v.aw / 2, bw: P.bw * sz, bd: P.bd * sz };
+    }
     function buildValve() {
       if (valveGroup) {
         scene.remove(valveGroup);
@@ -1254,6 +1291,16 @@
       const BODY = 0x3b82f6, bodyAt = { opacity: clear ? 0.25 : 1 };
       const barrel = barrelRadius(), ftA = flangeThick(1), ftB = flangeThick(-1);
       for (const side of [-1, 1]) ring(flangeOd(side) / 2, SOLID_BORE ? 0 : R, flangeThick(side), BODY, { ...bodyAt, z: side * (L - flangeThick(side)) / 2 });
+      for (const side of [-1, 1]) {
+        const half = flangeOd(side) / 2, spread = Math.asin(0.49);
+        for (const mid of [Math.PI / 2, -Math.PI / 2]) {
+          const lug = new THREE.Shape();
+          lug.absarc(0, 0, half * 1.16, mid - spread, mid + spread, false);
+          lug.absarc(0, 0, half * 0.93, mid + spread, mid - spread, true);
+          add(new THREE.ExtrudeGeometry(lug, { depth: flangeThick(side), bevelEnabled: false, curveSegments: Math.max(2, sides / 4) })
+            .translate(0, 0, -flangeThick(side) / 2), BODY, { z: side * (L - flangeThick(side)) / 2 });
+        }
+      }
       ring(barrel, SOLID_BORE ? 0 : R, L - ftA - ftB, BODY, { ...bodyAt, z: (ftB - ftA) / 2 });
 
       // ---- 위아래 목(넥), 하부 커버 ----
@@ -1266,7 +1313,8 @@
       const neckBase = Math.max(R + 2, Math.sqrt(Math.max(0, (barrel * Math.cos(Math.PI / sides)) ** 2 - neck * neck)) - 2);
       boss(neckBase, v.H2 - plate);
       boss(-v.H1 + plate * 1.6, -neckBase);
-      flatRing(neck * 1.45, sr, plate, BODY, { ...bodyAt, y: v.H2 - plate / 2, z: zs });
+      const pad = actuatorLayout(v).bd;
+      slab(pad, plate, pad, BODY, { ...bodyAt, y: v.H2 - plate / 2, z: zs });
       rod("y", neck * 1.15, plate, 0x64748b, { y: -v.H1 + plate * 1.1, z: zs }); // 하부 커버
 
       // ---- 디스크: 가운데가 볼록한 한 덩어리 ----
@@ -1288,42 +1336,46 @@
       slab(sr * 1.3, v.H4 * 0.1, sr * 1.3, 0xe5e7eb, { y: shaftTo + v.H4 * 0.05, z: zs });
 
       // ---- 브래킷: 속이 찬 블록 ----
-      const bw = Math.max(neck * 3.2, v.od * 0.34), bd = Math.max(neck * 2.6, v.od * 0.26);
-      slab(bw, v.H3, bd, 0x64748b, { y: v.H2 + v.H3 / 2 });
+      const A = actuatorLayout(v), { P, sx, sy, sz, X, Y, Z, cyl } = A;
+      slab(A.bw, v.H3, A.bd, 0x64748b, { y: v.H2 + v.H3 / 2 });
 
-      // ---- 기어박스 + 공압 실린더 + 수동 핸들 + 부속 (구동기 외형 크기 안) ----
-      const left = v.ax - v.aw / 2, right = v.ax + v.aw / 2;
-      const gearH = v.H4 * 0.3, cylR = Math.min(v.ad, v.H4 * 0.66) / 2;
-      const gearR = Math.min(v.ad * 0.36, v.aw * 0.2);
-      rod("y", gearR, gearH - plate, 0x475569, { y: top + plate + (gearH - plate) / 2 });
-      flatRing(gearR * 1.15, sr, plate, 0x334155, { y: top + plate / 2 });
-      const yokeY = top + gearH + cylR, yokeFrom = Math.max(left, -gearR * 1.3), yokeTo = Math.min(right, gearR * 1.5);
-      slab(yokeTo - yokeFrom, cylR * 1.75, cylR * 1.5, 0x7c3aed, { x: (yokeFrom + yokeTo) / 2, y: yokeY - cylR * 0.125 });
-      const cap = Math.max(plate * 1.5, v.aw * 0.04), cylLength = right - yokeTo - cap * 2;
-      if (cylLength > 5) {
-        rod("x", cylR * 0.82, cylLength, 0x8b5cf6, { x: yokeTo + cap + cylLength / 2, y: yokeY });
-        for (const x of [yokeTo + cap / 2, right - cap / 2]) {
-          rod("x", cylR * 0.98, cap, 0x6d28d9, { x, y: yokeY });
-        }
+      // 픽셀 범위 [x0,x1] × [y0,y1] × [z0,z1] 를 상자로
+      const block = (x0, x1, y0, y1, z0, z1, color) =>
+        slab((x1 - x0) * sx, (y1 - y0) * sy, (z1 - z0) * sz, color, { x: X((x0 + x1) / 2), y: Y((y0 + y1) / 2), z: Z((z0 + z1) / 2) });
+      // ---- 기어박스, 목, 요크 하우징 ----
+      block(-171, 207, 0, 206, -211, 191, 0x475569);
+      const boxY0 = P.cylY - 158, boxY1 = P.cylY + 116, coverX1 = P.coverX0 + 88;
+      block(-148, 182, 206, boxY0, -160, 140, 0x334155);
+      block(coverX1 - 5, P.cylX0 - 42, boxY0, boxY1, P.cylZ - 194, P.cylZ + 351, 0x7c3aed);
+      for (const [x0, x1, color] of [[P.coverX0, coverX1, 0x6d28d9], [P.cylX0 - 42, P.cylX0, 0x6d28d9]]) // 왼쪽 덮개, 실린더 연결판
+        block(x0, x1, P.cylY - 186, P.cylY + 184, P.cylZ - 185, P.cylZ + 185, color);
+      // ---- 실린더: 축에서 뒤로 치우쳐 있습니다 ----
+      const span = (x0, x1, r, color) => rod("x", r, (x1 - x0) * sx, color, { x: X((x0 + x1) / 2), y: cyl.y, z: cyl.z });
+      span(P.cylX0, P.cylX0 + 36, cyl.r, 0x6d28d9);
+      span(P.cylX0 + 36, P.cylX1 - 33, cyl.r * 0.9, 0x8b5cf6);
+      span(P.cylX1 - 33, P.cylX1, cyl.r, 0x6d28d9);
+      span(P.cylX1, P.rodX1, 30 * sz, 0x94a3b8);
+      // ---- 상부 개도 표시기 (축 위) ----
+      block(-96, 101, 610, 800, -90, 90, 0x334155);
+      rod("y", 60 * sz, 66 * sy, 0xfacc15, { x: X(0), y: Y(833), z: 0 });
+      // ---- 앞쪽 에어 세트, 솔레노이드 ----
+      rod("y", 65 * sz, 350 * sy, 0x10b981, { x: X(P.regX), y: Y(P.regY), z: Z(P.regZ) });
+      rod("y", 48 * sz, 90 * sy, 0x065f46, { x: X(P.regX), y: Y(P.regY + 220), z: Z(P.regZ) });
+      block(137, 247, 600, 720, 215, 265, 0x0f766e);
+      block(164, 224, 321, 506, 215, 265, 0x0f766e);
+      // ---- 수동 핸들: 축 왼쪽, 뒤쪽 ----
+      const hx = X(P.hubX), hy = Y(P.hubY), hubAt = P.wheelZ + 190;
+      rod("z", 95 * sz, 120 * sz, 0x475569, { x: hx, y: hy, z: Z(251) }); // 앞쪽 기어 입력 플랜지
+      rod("z", 34 * sz, (-200 - hubAt) * sz, 0x94a3b8, { x: hx, y: hy, z: Z((-200 + hubAt) / 2) });
+      rod("z", 55 * sz, 48 * sz, 0x334155, { x: hx, y: hy, z: Z(hubAt) });
+      const wheel = P.wheelR * sz, wheelZ = Z(P.wheelZ), hubZ = Z(hubAt);
+      add(new THREE.TorusGeometry(wheel, 20 * sz, 6, sides), 0xef4444, { x: hx, y: hy, z: wheelZ });
+      for (const angle of [Math.PI / 2, Math.PI * 7 / 6, Math.PI * 11 / 6]) {
+        const from = new THREE.Vector3(0, 0, hubZ), to = new THREE.Vector3(wheel * Math.cos(angle), wheel * Math.sin(angle), wheelZ);
+        const way = to.clone().sub(from), mid = from.clone().add(to).multiplyScalar(0.5);
+        add(new THREE.CylinderGeometry(14 * sz, 14 * sz, way.length(), 6), 0xef4444, { x: hx + mid.x, y: hy + mid.y, z: mid.z })
+          .quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), way.normalize());
       }
-      if (yokeFrom - left > 5) rod("x", cylR * 0.5, yokeFrom - left, 0x6d28d9, { x: (left + yokeFrom) / 2, y: yokeY });
-      // 상부 개도 표시기
-      const headroom = top + v.H4 - (yokeY + cylR * 0.75);
-      if (headroom > 8) {
-        slab(gearR, headroom * 0.55, gearR, 0x334155, { y: yokeY + cylR * 0.75 + headroom * 0.275 });
-        rod("y", gearR * 0.32, headroom * 0.45, 0xfacc15, { y: top + v.H4 - headroom * 0.225 });
-      }
-      // 앞쪽 에어 필터·레귤레이터, 솔레노이드
-      const front = cylR * 0.75 + (v.ad / 2 - cylR * 0.75) / 2, small = Math.max(6, (v.ad / 2 - cylR * 0.75) * 0.45);
-      rod("y", small, cylR * 0.9, 0x10b981, { x: yokeFrom + small, y: yokeY, z: front });
-      rod("y", small * 0.7, cylR * 0.3, 0x065f46, { x: yokeFrom + small, y: yokeY - cylR * 0.6, z: front });
-      slab(small * 2, small * 2, small * 1.6, 0x0f766e, { x: yokeFrom + small * 4, y: yokeY, z: front });
-      // 수동 핸들 (배관 방향 뒤쪽)
-      const wheel = Math.min(gearH * 1.4, v.aw * 0.18), wheelZ = -v.ad / 2 + wheel * 0.1, wheelY = top + gearH * 0.55;
-      rod("z", Math.max(4, sr * 0.45), -wheelZ, 0x94a3b8, { y: wheelY, z: wheelZ / 2 });
-      add(new THREE.TorusGeometry(wheel, Math.max(3, wheel * 0.09), 6, sides), 0xef4444, { y: wheelY, z: wheelZ });
-      for (const a of [0, 1, 2]) rod("x", Math.max(2, wheel * 0.05), wheel * 2, 0xef4444, { y: wheelY, z: wheelZ }).rotation.z = a * Math.PI / 3;
-
       scene.add(valveGroup);
     }
 
@@ -1366,14 +1418,13 @@
       }
       const reach = Math.min(flangeOd(1), flangeOd(-1)) / 2;
       for (const x of [-1, 1]) add("L" + x, "면간", Array.from({ length: 8 }, (_, i) => [i, i + 1].map((k) => W(x * reach, 0, L * (k / 8 - 0.5)))).flat(), field("L", "면간 L"));
-      add("H2", "상부 목 플랜지", circle("y", Math.max(sr * 1.9, sr + 12) * 1.45, 0, v.H2 - plate, zs), field("H2", "중심→상부 H2"), field("shaft", "축 지름"));
+      add("H2", "상부 목 플랜지", circle("y", actuatorLayout(v).bd / 2, 0, v.H2 - plate, zs), field("H2", "중심→상부 H2"), field("shaft", "축 지름"));
       add("H1", "하부 커버", circle("y", Math.max(sr * 1.9, sr + 12) * 1.15, 0, -v.H1 + plate * 0.6, zs), field("H1", "중심→바닥 H1"));
-      const bw = Math.max(Math.max(sr * 1.9, sr + 12) * 3.2, v.od * 0.34), bd = Math.max(Math.max(sr * 1.9, sr + 12) * 2.6, v.od * 0.26);
+      const A = actuatorLayout(v), { bw, bd } = A;
       for (const x of [-1, 1]) for (const z of [-1, 1]) add(`H3${x}${z}`, "브래킷 높이", [W(x * bw / 2, v.H2, z * bd / 2), W(x * bw / 2, top, z * bd / 2)], field("H3", "브래킷 H3"));
       if (!SOLID_BORE) add("disc", "디스크", circle("z", R - 1, 0, 0, 0), field("d", "구경 ød"), field("t", "디스크 두께"), field("e", "축 편심", true));
 
-      const left = v.ax - v.aw / 2, right = v.ax + v.aw / 2;
-      const cylR = Math.min(v.ad, v.H4 * 0.66) / 2, yokeY = top + v.H4 * 0.3 + cylR;
+      const { left, right, cyl } = A;
       // 한쪽 끝을 움직여도 반대쪽 끝은 그대로 둡니다.
       const end = (label, isRight) => ({
         label, anySign: true, value: () => two(isRight ? right : left),
@@ -1385,8 +1436,8 @@
           put("aw", two(to - from));
         }
       });
-      add("cyl", "실린더 끝", circle("x", cylR * 0.98, right, yokeY, 0), end("오른쪽 끝 위치(X)", true), field("ad", "구동기 깊이"), field("H4", "구동기 높이 H4"));
-      add("rod", "왼쪽 끝", circle("x", cylR * 0.5, left, yokeY, 0), end("왼쪽 끝 위치(X)", false));
+      add("cyl", "실린더 끝", circle("x", cyl.r, A.X(A.P.cylX1), cyl.y, cyl.z), end("오른쪽 끝 위치(X)", true), field("ad", "구동기 깊이"), field("H4", "구동기 높이 H4"));
+      add("rod", "왼쪽 끝", circle("x", 185 * A.sz, left, cyl.y, cyl.z), end("왼쪽 끝 위치(X)", false));
       return list;
     }
     valveEdges = listValveEdges;
@@ -1419,6 +1470,188 @@
       frameValve();
     }
     hideValve = () => { if (valveOn) setValve(false); };
+
+    // 도면 그림에서 구동기 부품의 위치를 여러 번 나눠 읽습니다. look(그림, 설명) 은 [x0,y0,x1,y1] 또는 null.
+    locateParts = async (source, look, progress) => {
+      const sized = (from, box, area) => {
+        const [x0, y0, x1, y1] = box, w = x1 - x0, h = y1 - y0, k = Math.sqrt(area / (w * h));
+        const out = document.createElement("canvas");
+        out.width = Math.max(28, Math.round(w * k / 28) * 28);
+        out.height = Math.max(28, Math.round(h * k / 28) * 28);
+        const g = out.getContext("2d");
+        g.fillStyle = "#fff";
+        g.fillRect(0, 0, out.width, out.height);
+        g.drawImage(from, x0, y0, w, h, 0, 0, out.width, out.height);
+        const up = from.map || { x: 0, y: 0, sx: 1, sy: 1 };
+        out.map = { x: up.x + x0 * up.sx, y: up.y + y0 * up.sy, sx: up.sx * w / out.width, sy: up.sy * h / out.height };
+        return out;
+      };
+      const around = (from, b, mx, my) => [Math.max(0, b[0] - mx), Math.max(0, b[1] - my), Math.min(from.width, b[2] + mx), Math.min(from.height, b[3] + my)];
+      // 어두운 점이 있는 범위로 상자를 줄이고, 가로줄에는 정확히 맞춥니다.
+      const dark = (img, x0, y0, x1, y1) => {
+        const w = Math.max(1, Math.round(x1 - x0)), h = Math.max(1, Math.round(y1 - y0));
+        const data = img.getContext("2d").getImageData(Math.round(x0), Math.round(y0), w, h).data;
+        return Array.from({ length: h }, (_, y) => {
+          let n = 0;
+          for (let x = 0; x < w; x++) if (data[(y * w + x) * 4] < 140 && data[(y * w + x) * 4 + 3] > 0) n++;
+          return n;
+        });
+      };
+      const inkTop = (img, b) => b[1] + Math.max(0, dark(img, b[0], b[1], b[2], b[3]).findIndex((n) => n > 0));
+      const lineNear = (img, b) => {
+        const reach = (b[3] - b[1]) * 0.25, from = Math.max(0, b[1] - reach);
+        const rows = dark(img, b[0], from, b[2], b[1] + reach / 2);
+        const best = rows.indexOf(Math.max(...rows));
+        return rows[best] > (b[2] - b[0]) * 0.5 ? from + best : b[1];
+      };
+
+      // 범위 안에서 세로줄의 어두운 점 수
+      const columns = (img, x0, y0, x1, y1) => {
+        const w = Math.max(1, Math.round(x1 - x0)), h = Math.max(1, Math.round(y1 - y0));
+        const data = img.getContext("2d").getImageData(Math.round(x0), Math.round(y0), w, h).data;
+        return Array.from({ length: w }, (_, x) => {
+          let n = 0;
+          for (let y = 0; y < h; y++) if (data[(y * w + x) * 4] < 160 && data[(y * w + x) * 4 + 3] > 0) n++;
+          return n;
+        });
+      };
+      // 띠를 끝까지 지나는 긴 세로줄의 x 좌표
+      const longLines = (img, x0, y0, x1, y1) =>
+        columns(img, x0, y0, x1, y1).flatMap((n, x) => (n > (y1 - y0) * 0.85 ? [Math.round(x0) + x] : []));
+      // 브래킷 양옆 줄은 축 중심선을 사이에 두고 대칭입니다.
+      const centred = (lines, narrow, wide) => {
+        let best = null;
+        for (const a of lines) for (const b of lines) {
+          if (b - a < narrow || b - a > wide || (best && b - a <= best[1] - best[0])) continue;
+          if (lines.some((c) => Math.abs(c - (a + b) / 2) <= 4)) best = [a, b];
+        }
+        return best;
+      };
+      const SHEET = "This is a mechanical drawing sheet of a valve assembly with several views, a parts list and tables. ";
+      const VIEW = "This is an engineering drawing view of a valve with its actuator on top. ";
+      let step = 0;
+      const find = async (img, text) => { progress(++step, 12); return look(img, text); };
+      const sheet = sized(source, [0, 0, source.width, source.height], 1000000);
+      const views = [
+        await find(sheet, SHEET + "Locate the FRONT view only: the round valve disc seen face-on with the whole actuator above it."),
+        await find(sheet, SHEET + "Locate the SIDE view only: the narrow vertical section of the valve with the large round actuator end cover and the handwheel above it.")
+      ];
+      if (!views[0] || !views[1]) return { layout: {}, count: 0 };
+      const k0 = source.width / sheet.width;
+      const [frontFull, sideFull] = views.map((b) => b.map((n) => n * k0));
+      const front = sized(source, around(source, frontFull, (frontFull[2] - frontFull[0]) * 0.1, (frontFull[3] - frontFull[1]) * 0.08), 1150000);
+      const out = {};
+      let count = 0;
+      // 기본 배치에서 너무 벗어난 값은 잘못 읽은 것으로 보고 버립니다.
+      const take = (name, values) => {
+        const good = Object.entries(values).every(([key, v]) => Number.isFinite(v) && Math.abs(v - LAYOUT[key]) <= Math.max(160, Math.abs(LAYOUT[key]) * 0.4));
+        if (good) { Object.assign(out, values); count++; }
+        return good;
+      };
+
+      // 1) 큰 부품을 찾아 구동기만 확대합니다.
+      const bigCyl = await find(front, VIEW + "Locate the pneumatic cylinder on the right side (two vertical end plates joined by many horizontal tie rods).");
+      const bigHub = await find(front, VIEW + "Locate the round flange with bolt holes (a large circle) at the lower left of the gearbox.");
+      let tight = front;
+      if (bigCyl && bigHub) {
+        const w = bigCyl[2] - bigCyl[0], h = bigCyl[3] - bigCyl[1];
+        tight = sized(front, [Math.max(0, bigHub[0] - w * 0.35), Math.max(0, bigCyl[1] - h * 0.08),
+          Math.min(front.width, bigCyl[2] + w * 0.4), Math.min(front.height, bigHub[3] + h * 0.45)], 1150000);
+      }
+      // 2) 확대한 정면에서
+      const bracket = await find(tight, VIEW + "Locate the rectangular mounting bracket at the bottom of the drawing (has vertical lines, sits under the gearbox).");
+      const cyl = await find(tight, VIEW + "Locate the pneumatic cylinder on the right side (two vertical end plates joined by many horizontal tie rods).");
+      const cover = await find(tight, VIEW + "Locate the narrow vertical end cover plate at the far left edge.");
+      const hub = await find(tight, VIEW + "Locate the round flange with bolt holes (a large circle) at the lower left.");
+      const reg = await find(tight, VIEW + "Locate the air filter regulator.");
+      if (!bracket || !cyl) return { layout: out, count };
+      const base = lineNear(tight, bracket), top = inkTop(tight, cyl), k = 940 / (base - top);
+      const tall = bracket[3] - base;
+      const posts = centred(longLines(tight, Math.max(0, bracket[0] - tall * 0.2), base + tall * 0.1, Math.min(tight.width, bracket[2] + tall * 0.2), base + tall * 0.55), tall * 0.8, tall * 2.5)
+        || [bracket[0], bracket[2]];
+      const axis = (posts[0] + posts[1]) / 2;
+      const fx = (x) => (x - axis) * k, fy = (y) => (base - y) * k;
+      // 정면과 측면은 높이가 같으므로, 측면은 정면에서 찾은 구동기 높이 범위만 잘라 읽습니다.
+      const rowOf = (y) => tight.map.y + y * tight.map.sy;
+      const margin = (rowOf(base) - rowOf(top)) * 0.12, pad = (sideFull[2] - sideFull[0]) * 0.08;
+      const side = sized(source, [Math.max(0, sideFull[0] - pad), Math.max(0, rowOf(top) - margin),
+        Math.min(source.width, sideFull[2] + pad), Math.min(source.height, rowOf(bracket[3]) + margin)], 1150000);
+      // 3) 측면에서
+      const sCyl = await find(side, VIEW + "Locate the large round circle drawn with a dash-dot bolt circle (the actuator cylinder end cover).");
+      const sReg = await find(side, VIEW + "Locate the air filter regulator.");
+      const grip = await find(side, VIEW + "Locate the handle grip at the bottom end of the handwheel rim (lower right of the drawing).");
+
+      take("bracket", { bw: (posts[1] - posts[0]) * k });
+      // 원통 지름: 정면의 끝판 높이 (위 고리를 뺀 비율)
+      take("diameter", { cylR: 0.882 * (cyl[3] - top) * k / 2 });
+      const r = out.cylR || LAYOUT.cylR;
+      // 두 뷰는 같은 축척입니다. 축과 브래킷 깊이는 브래킷의 긴 세로줄에서 잽니다.
+      const sk = k * side.map.sx / tight.map.sx, toSide = (y) => (rowOf(y) - side.map.y) / side.map.sy;
+      let view = null;
+      const h3 = toSide(bracket[3]) - toSide(base), from = toSide(base) + h3 * 0.1, to = toSide(base) + h3 * 0.55;
+      const pair = centred(longLines(side, 0, from, side.width, to), h3 * 0.8, h3 * 2.5);
+      if (pair) {
+        const sAxis = (pair[0] + pair[1]) / 2;
+        view = { base: toSide(base), k: sk, z: (x) => (sAxis - x) * sk };
+        take("depth", { bd: (pair[1] - pair[0]) * sk });
+        if (sCyl) {
+          // 원의 중심선(일점쇄선)은 가운데 부분에서 가장 긴 세로줄입니다.
+          const w = sCyl[2] - sCyl[0], x = sCyl[0] + w * 0.25;
+          const middle = columns(side, x, sCyl[1], sCyl[2] - w * 0.25, sCyl[3]);
+          take("circle", { cylZ: view.z(x + middle.indexOf(Math.max(...middle))) });
+        }
+      }
+      // 원통 끝판은 아래쪽 띠에 긴 세로줄로 남습니다.
+      const ch = cyl[3] - top, plates = longLines(tight, Math.max(0, cyl[0] - 8), top + ch * 0.78, cyl[2], top + ch * 0.94);
+      const x0 = plates.length > 1 ? fx(plates[0]) : fx(cyl[0]) + 40;
+      const plate = plates.length > 1 ? fx(plates.at(-1)) : x0 + (LAYOUT.cylX1 - LAYOUT.cylX0);
+      take("cylinder", { cylX0: x0, cylX1: plate, rodX1: plate + (LAYOUT.rodX1 - LAYOUT.cylX1), cylY: fy(cyl[3]) + r });
+      if (cover) {
+        const ch2 = cover[3] - cover[1], edge = longLines(tight, Math.max(0, cover[0] - 8), cover[1] + ch2 * 0.35, cover[2], cover[1] + ch2 * 0.65);
+        // 덮개 위로도 이어지는 줄은 치수 보조선이라 뺍니다.
+        const beyond = longLines(tight, Math.max(0, cover[0] - 8), Math.max(0, cover[1] - ch2 * 0.3), cover[2], Math.max(1, cover[1] - ch2 * 0.08));
+        const own = edge.filter((x) => !beyond.some((y) => Math.abs(x - y) <= 2));
+        take("cover", { coverX0: fx(own.length ? own[0] : cover[0]) });
+      }
+      if (hub) {
+        // 옆의 다른 부품까지 잡히면 왼쪽 원만 씁니다.
+        const w = hub[2] - hub[0], h = hub[3] - hub[1];
+        take("hub", { hubX: fx(w > h * 1.25 ? hub[0] + h / 2 : hub[0] + w / 2), hubY: fy(hub[1] + h / 2) });
+      }
+      if (reg) {
+        const w = reg[2] - reg[0], h = reg[3] - reg[1];
+        take("reg", { regX: fx(w > h * 0.45 ? reg[2] - h * 0.15 : reg[0] + w / 2), regY: fy(reg[1] + h / 2) });
+      }
+      if (view && sReg) take("regDepth", { regZ: view.z((sReg[0] + sReg[2]) / 2) });
+      if (view && grip) {
+        const h = grip[3] - grip[1], gy = (grip[1] + grip[3]) / 2;
+        const hubRow = view.base - (out.hubY ?? LAYOUT.hubY) / view.k;
+        const left = Math.max(0, grip[0] - h * 4), up = gy - (gy - hubRow) * 0.6;
+        const rim = columns(side, left, up, grip[0] + h, gy - h);
+        const most = Math.max(...rim), at = rim.flatMap((n, x) => (n > most * 0.7 ? [x] : []));
+        if (most > (gy - h - up) * 0.6) take("wheel", { wheelZ: view.z(left + (at[0] + at.at(-1)) / 2), wheelR: (gy - hubRow) * view.k });
+      }
+      return { layout: out, count };
+    };
+    // 읽은 위치를 모델과 치수 칸에 반영합니다.
+    applyLayout = ({ layout, count }) => {
+      const note = document.getElementById("valveLayoutNote");
+      if (!count) return (note.textContent = "부품 위치를 읽지 못해 기본 배치를 썼습니다.");
+      valve.layout = layout;
+      note.textContent = `부품 위치: 도면에서 ${count}곳 읽음 (나머지는 기본 배치)`;
+      const P = { ...LAYOUT, ...layout }, k = valve.H4 / 940;
+      const read = [];
+      if ("rodX1" in layout && "coverX0" in layout) {
+        valve.aw = Math.round((P.rodX1 - P.coverX0) * k);
+        valve.ax = Math.round((P.rodX1 + P.coverX0) / 2 * k);
+        read.push("aw", "ax");
+      }
+      if ("cylR" in layout) { valve.ad = Math.round(2 * P.cylR * k); read.push("ad"); }
+      for (const key of read) { valveInput(key).value = valve[key]; mark(valveInput(key), "read"); }
+      localStorage.setItem("hyeon_valve", JSON.stringify(valve));
+      buildValve();
+      frameValve();
+    };
     // 도면에서 읽은 값을 넣고, 못 읽은 값은 구경에 맞춰 추정합니다(주황색 칸).
     showValve = (found) => {
       const read = {};
@@ -1429,17 +1662,18 @@
       // 구경을 못 읽었으면 읽은 치수에서 거꾸로 구합니다.
       const base = Object.keys(VALVE_RULE).find((key) => VALVE_RULE[key][0] === "d" && read[key]);
       const d = read.d || (base ? round(read[base] * 100 / VALVE_RULE[base][1]) : 300);
-      const guess = { d, ...read };
+      const guess = { d, e: 0, ...read }; // 축은 디스크 중심 (편심 없음)
       for (const [key, [ref, percent]] of Object.entries(VALVE_RULE)) {
-        if (!(key in read)) guess[key] = key === "e" ? round(guess[ref] * percent) / 100 : round(guess[ref] * percent / 100);
+        if (!(key in read)) guess[key] = round(guess[ref] * percent / 100);
       }
-      // 전체 폭 A1 은 몸체 왼쪽 끝에서 구동기 오른쪽 끝까지로 봅니다.
-      const right = found.A1 > guess.od ? found.A1 - guess.od / 2 : guess.od * 0.9;
-      const left = -guess.od * 0.36;
+      // 구동기 좌우 끝: 축에서 오른쪽(스트로크 끝)과 왼쪽(기어 덮개)까지
+      const right = found.A1 > 0 ? found.A1 * 0.68 : guess.H4 * 1.11;
+      const left = found.A1 > 0 ? -found.A1 * 0.27 : -guess.H4 * 0.44;
       guess.aw = round(right - left);
       guess.ax = round((right + left) / 2);
       valve = guess;
-      for (const key of ["aw", "ax"]) valveInput(key).dataset.ratio = read.A1 ? "전체 폭 A1 기준" : "몸체 외경 기준";
+      document.getElementById("valveLayoutNote").textContent = "부품 위치: 기본 배치";
+      for (const key of ["aw", "ax"]) valveInput(key).dataset.ratio = read.A1 ? "전체 폭 A1 기준" : "구동기 높이 기준";
       localStorage.setItem("hyeon_valve", JSON.stringify(valve));
       VALVE.forEach(([key], i) => {
         const input = valveFields.children[i].querySelector("input");
@@ -1665,7 +1899,7 @@
       }
       if (state.kind === "valve") {
         const flange = Math.round((state.valve.L || valve.L) * 0.22);
-        valve = { ...valve, odA: 0, odB: 0, ftA: flange, ftB: flange, ...state.valve };
+        valve = { ...valve, layout: null, odA: 0, odB: 0, ftA: flange, ftB: flange, ...state.valve };
         VALVE.forEach(([key], i) => {
           const input = valveFields.children[i].querySelector("input");
           input.value = valve[key];
