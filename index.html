@@ -98,6 +98,19 @@
           </select>
           <button id="cadBuildBtn" type="button" class="flex-1 rounded-lg bg-[#1d1d1f] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-black active:scale-95 disabled:opacity-60">3D 반영</button>
         </div>
+        <div class="space-y-2 rounded-xl border border-black/10 bg-white p-3 text-xs">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold">도형</span>
+            <div class="flex gap-1.5">
+              <button type="button" data-add="box" class="rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1 hover:bg-black/5 active:scale-95">+ 상자</button>
+              <button type="button" data-add="cylinder" class="rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1 hover:bg-black/5 active:scale-95">+ 원통</button>
+              <button type="button" data-add="sphere" class="rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1 hover:bg-black/5 active:scale-95">+ 구</button>
+            </div>
+          </div>
+          <div id="shapeList" class="flex flex-wrap gap-1.5"></div>
+          <div id="shapeFields" class="grid grid-cols-3 gap-2"></div>
+          <button id="shapeDelete" type="button" class="hidden rounded-lg border border-red-300 px-2.5 py-1 text-red-600 hover:bg-red-50">선택한 도형 삭제</button>
+        </div>
       </aside>
     </section>
   </main>
@@ -420,14 +433,29 @@
         "flange: a round disc or ring. extrude_hole: a single rectangular block with one through hole. " +
         "bracket: a single bent piece whose side view is the letter L, with no pin and no knuckles. " +
         "The views being arranged in an L pattern on the sheet does not make it a bracket. Look at the isometric view if there is one.";
-      const hingeKeys = HINGE.filter((h) => !h[3]).map((h) => "hinge_" + h[0]);
-      const hingeHelp = "For this hinge: hinge_width = total across both leaves, hinge_length = along the pin axis, hinge_thickness = leaf plate thickness, " +
-        "hinge_knuckle_od and hinge_bore_d = knuckle outer and inner diameters, hinge_seg_end and hinge_seg_mid = end and middle knuckle lengths, " +
-        "hinge_gap = gap between knuckles, hinge_hole_d and hinge_csk_d = screw hole and countersink diameters, " +
-        "hinge_head_flat and hinge_head_fillet = pin head flat length and radius, hinge_corner_r = plate corner radius.";
+      // [키, 도면 어디의 값인지] — 뷰와 위치를 알려줘야 7B 모델이 값을 뒤섞지 않습니다.
+      const FIELDS = {
+        width: "END view (knuckle seen as two concentric circles): the long horizontal dimension, total width across both leaves",
+        thickness: "END view: the small vertical dimension, plate thickness",
+        knuckle_od: "END view: larger Ø label on the concentric circles",
+        bore_d: "END view: smaller Ø label on the concentric circles",
+        length: "SIDE view (knuckle cylinder seen lengthwise): the long horizontal dimension, length along the pin",
+        head_fillet: "SIDE view: the R label",
+        head_flat: "SIDE view: the tiny linear dimension right beside the R label, above the right end of the cylinder",
+        csk_d: "TOP view (all screw holes visible): larger Ø label",
+        hole_d: "TOP view: smaller Ø label",
+        stack: "TOP view: the three short vertical dimensions written one under another next to the knuckle, from top to bottom",
+        top_horizontal: "TOP view: the only horizontal dimension, at the top right",
+        top_long_vertical: "TOP view: the single long vertical dimension at the far right"
+      };
+      const number = { type: ["number", "null"] };
+      const hingeSchema = object(Object.fromEntries(Object.keys(FIELDS).map((k) =>
+        [k, k === "stack" ? { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 } : number])));
+      const hingePrompt = "This is a mechanical drawing of a hinge (mm) with several views. Copy each value exactly from the number written on the drawing, including decimals. Use null if it is not written.\n" +
+        Object.entries(FIELDS).map(([k, v]) => `- ${k}: ${v}`).join("\n");
 
-      // 큰 이미지는 8GB 그래픽카드에서 매우 느리므로 긴 변을 1600px 로 줄여 보냅니다.
-      const scale = Math.min(1, 1600 / Math.max(preview.width, preview.height));
+      // 작은 치수 글자를 읽을 수 있게 긴 변을 2000px 로 맞춰 보냅니다.
+      const scale = 2000 / Math.max(preview.width, preview.height);
       const small = document.createElement("canvas");
       small.width = Math.round(preview.width * scale);
       small.height = Math.round(preview.height * scale);
@@ -513,12 +541,12 @@
         if (!SHAPES[shape]) throw new Error("모델이 형상을 알려주지 않았습니다. 다시 시도해 주세요.");
         shapeSel.value = shape;
         shapeName = SHAPES[shape];
-        const keys = shape === "hinge" ? hingeKeys : Object.keys(basic);
-        const parsed = await ask(
-          `This mechanical drawing (mm) shows a ${shape === "hinge" ? "hinge" : shape}. Read ONLY dimensions written on the drawing; use null for anything not written. ` +
-            (shape === "hinge" ? hingeHelp : "Fill width, depth, height."),
-          object(Object.fromEntries(keys.map((k) => [k, { type: ["number", "null"] }])))
-        );
+        const parsed = shape === "hinge"
+          ? await ask(hingePrompt, hingeSchema)
+          : await ask(
+            `This mechanical drawing (mm) shows a ${shape}. Read ONLY dimensions written on the drawing; use null for anything not written. Fill width, depth, height.`,
+            object(Object.fromEntries(Object.keys(basic).map((k) => [k, number])))
+          );
         parsed.shape = shape;
         const seconds = Math.round((Date.now() - started) / 1000);
         const valid = (v) => typeof v === "number" && v > 0;
@@ -530,7 +558,16 @@
           statusEl.textContent = `읽기 완료 (${seconds}초). 인식한 형상: ${shapeName}. 3D에 반영했습니다.`;
           return;
         }
-        const targets = HINGE.filter((h) => !h[3]).map((h) => [h[0], parsed["hinge_" + h[0]]]);
+        const stack = Array.isArray(parsed.stack) ? parsed.stack : [];
+        const found = { ...parsed, seg_end: stack[0], seg_mid: stack[1] };
+        // 도면에 직접 적혀 있지 않은 값은 읽은 값으로 계산합니다. 앞뒤가 맞을 때만 씁니다.
+        const two = (v) => Math.round(v * 100) / 100;
+        const gap = two((found.length - stack[0] - stack[1] - stack[2]) / 2);
+        found.gap = gap > 0 && gap < 1 ? gap : null;
+        const [offset, span] = [parsed.top_horizontal, parsed.top_long_vertical].sort((a, b) => a - b);
+        const radius = two((found.length - span) / 2);
+        found.corner_r = radius > 0 && Math.abs(found.width / 2 - found.knuckle_od / 2 - offset - radius) < 0.5 ? radius : null;
+        const targets = HINGE.filter((h) => !h[3]).map((h) => [h[0], found[h[0]]]);
         const read = targets.filter(([, v]) => valid(v));
         if (!read.length) throw new Error(`치수를 하나도 읽지 못했습니다 (${seconds}초). 다시 시도해 주세요.`);
         for (const [key, v] of targets) {
@@ -601,6 +638,109 @@
       renderer.render(axesScene, axesCamera);
       renderer.setViewport(0, 0, viewSize.x, viewSize.y);
     }
+
+    // ---- 도형 추가·치수 수정 (좌표는 도면 기준: X 폭, Y 앞뒤, Z 높이) ----
+    const KINDS = {
+      box: { name: "상자", dims: [["x", "가로 X", 40], ["y", "세로 Y", 30], ["z", "높이 Z", 20]] },
+      cylinder: { name: "원통", dims: [["d", "지름", 30], ["h", "높이", 40]] },
+      sphere: { name: "구", dims: [["d", "지름", 30]] }
+    };
+    const POSITION = [["px", "위치 X"], ["py", "위치 Y"], ["pz", "바닥 Z"]];
+    const shapeList = document.getElementById("shapeList");
+    const shapeFields = document.getElementById("shapeFields");
+    const shapeDelete = document.getElementById("shapeDelete");
+    const solids = new THREE.Group();
+    scene.add(solids);
+    let items = [], selected = null;
+    try {
+      items = JSON.parse(localStorage.getItem("hyeon_solids") || "[]").filter((it) => KINDS[it.kind]);
+    } catch { /* 저장값이 깨졌으면 빈 화면에서 시작 */ }
+
+    function drawSolids() {
+      for (const mesh of [...solids.children]) {
+        solids.remove(mesh);
+        mesh.geometry.dispose();
+        mesh.material.dispose();
+      }
+      items.forEach((it, index) => {
+        const geo = it.kind === "box" ? new THREE.BoxGeometry(it.x, it.z, it.y)
+          : it.kind === "cylinder" ? new THREE.CylinderGeometry(it.d / 2, it.d / 2, it.h, 20)
+          : new THREE.SphereGeometry(it.d / 2, 16, 10);
+        const height = it.kind === "box" ? it.z : it.kind === "cylinder" ? it.h : it.d;
+        const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+          color: index === selected ? 0xfacc15 : 0x94a3b8, metalness: 0.2, roughness: 0.5, flatShading: true, wireframe
+        }));
+        mesh.position.set(it.px, it.pz + height / 2, -it.py);
+        mesh.userData.index = index;
+        solids.add(mesh);
+      });
+      localStorage.setItem("hyeon_solids", JSON.stringify(items));
+    }
+
+    function showSolidPanel() {
+      shapeList.replaceChildren(...items.map((it, index) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.textContent = `${KINDS[it.kind].name} ${index + 1}`;
+        chip.className = `rounded-full border px-2.5 py-1 ${index === selected ? "border-yellow-500 bg-yellow-100" : "border-black/15"}`;
+        chip.addEventListener("click", () => select(index));
+        return chip;
+      }));
+      const it = items[selected];
+      shapeDelete.classList.toggle("hidden", !it);
+      shapeFields.replaceChildren(...(it ? [...KINDS[it.kind].dims, ...POSITION] : []).map(([key, name]) => {
+        const label = document.createElement("label");
+        label.className = "space-y-1";
+        label.innerHTML = `<span class="text-[#6e6e73]">${name}</span><input type="number" step="1" class="w-full rounded-lg border border-black/15 bg-white px-2 py-1.5 font-mono" />`;
+        const input = label.querySelector("input");
+        input.value = it[key];
+        input.addEventListener("input", () => {
+          const value = Number(input.value);
+          const isSize = !key.startsWith("p");
+          const ok = input.value !== "" && Number.isFinite(value) && (!isSize || value > 0);
+          input.style.borderColor = ok ? "" : "#ef4444";
+          if (!ok) return;
+          it[key] = value;
+          drawSolids();
+        });
+        return label;
+      }));
+    }
+
+    function select(index) {
+      selected = index;
+      drawSolids();
+      showSolidPanel();
+    }
+
+    for (const button of document.querySelectorAll("[data-add]")) {
+      button.addEventListener("click", () => {
+        const kind = button.dataset.add;
+        const item = { kind, px: items.length * 50, py: 0, pz: 0 };
+        for (const [key, , value] of KINDS[kind].dims) item[key] = value;
+        items.push(item);
+        select(items.length - 1);
+      });
+    }
+    shapeDelete.addEventListener("click", () => {
+      items.splice(selected, 1);
+      select(null);
+    });
+    wireBtn.addEventListener("click", drawSolids);
+
+    // 화면에서 도형을 눌러 선택 (돌리기 위한 끌기는 제외)
+    let pressed = null;
+    renderer.domElement.addEventListener("pointerdown", (e) => { pressed = [e.clientX, e.clientY]; });
+    renderer.domElement.addEventListener("pointerup", (e) => {
+      if (!pressed || Math.hypot(e.clientX - pressed[0], e.clientY - pressed[1]) > 4) return;
+      const box = renderer.domElement.getBoundingClientRect();
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2(((e.clientX - box.left) / box.width) * 2 - 1, -((e.clientY - box.top) / box.height) * 2 + 1), camera);
+      const hit = ray.intersectObjects(solids.children)[0];
+      select(hit ? hit.object.userData.index : null);
+    });
+    drawSolids();
+    showSolidPanel();
 
     (function loop() {
       requestAnimationFrame(loop);
