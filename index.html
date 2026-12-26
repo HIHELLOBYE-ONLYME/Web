@@ -101,12 +101,6 @@
       <!-- 가운데: 메뉴 3개 -->
       <nav class="flex items-center gap-5 sm:gap-9" aria-label="주요 메뉴">
         <button
-          data-tab="aveva"
-          class="nav-item relative py-1 text-[12px] font-medium tracking-tight text-apple-text/80 transition-colors hover:text-apple-text sm:text-[13px]"
-        >
-          AVEVA Marine
-        </button>
-        <button
           data-tab="youtube"
           class="nav-item relative py-1 text-[12px] font-medium tracking-tight text-apple-text/80 transition-colors hover:text-apple-text sm:text-[13px]"
         >
@@ -116,7 +110,7 @@
           data-tab="smartstore"
           class="nav-item relative py-1 text-[12px] font-medium tracking-tight text-apple-text/80 transition-colors hover:text-apple-text sm:text-[13px]"
         >
-          NaverSmartStore
+          SmartStore
         </button>
       </nav>
 
@@ -191,7 +185,7 @@
         <!-- 콘솔 본문 -->
         <div class="p-4 text-left sm:p-6">
           <!-- 상단 상태 카드 3개 -->
-          <div id="statusCards" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div id="statusCards" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <!-- JS로 렌더링 -->
           </div>
 
@@ -272,38 +266,17 @@
         badge: '로컬 브리지 대기',
         placeholder: '예: KUTEI_HULL_MODEL 최신 익스포트 상태 확인해줘',
         cards: [
-          { label: 'AVEVA Marine', value: 'OH12.1.SP5', sub: 'Navisworks 자동 익스포트' },
           { label: 'Youtube', value: 'shorts_bot', sub: '쇼츠 자동 생성 파이프라인' },
-          { label: 'NaverSmartStore', value: 'auto_sourcing', sub: '상품 소싱 · 엑셀 등록' }
+          { label: 'SmartStore', value: 'auto_sourcing', sub: '상품 소싱 · 엑셀 등록' }
         ],
         initialLogs: [
           '[SYSTEM] Hyeon Workspace UI 초기화 완료',
           '[BRIDGE] D:\\CLAUDE 로컬 연결 대기 중 (시뮬레이션 모드)',
-          '[INFO] 상단 메뉴에서 AVEVA Marine / Youtube / NaverSmartStore를 선택하세요.'
+          '[INFO] 상단 메뉴에서 Youtube / SmartStore를 선택하세요.'
         ],
         mockReply: (q) => `[CLAUDE] 요청 수신: "${q}" → 로컬 브리지 연결 시 D:\\CLAUDE 환경에서 실행됩니다.`
       },
-      aveva: {
-        title: 'AVEVA Marine',
-        subtitle: 'OH12.1.SP5 · E3D 3.1 자동화 및 Navisworks 배치 익스포트.',
-        primaryBtn: '익스포트 실행',
-        secondaryBtn: '로그 확인',
-        path: 'D:\\CLAUDE\\aveva_marine',
-        badge: 'E3D / AM 준비됨',
-        placeholder: '예: ONLYMENAVIS, ONLYMEATT 배치 익스포트 스크립트 점검해줘',
-        cards: [
-          { label: 'ONLYMENAVIS', value: '대기 중', sub: 'NWD / RVM 배치 익스포트' },
-          { label: 'ONLYMEATT', value: '대기 중', sub: '속성 데이터 추출 자동화' },
-          { label: 'KUTEI_HULL_MODEL', value: '정상', sub: 'OH12.1.SP5 모델 검증' }
-        ],
-        initialLogs: [
-          '[AVEVA] 환경 로드: OH12.1.SP5 / E3D 3.1',
-          '[CHECK] ONLYMENAVIS, ONLYMEATT 매크로 경로 확인 완료',
-          '[READY] KUTEI_HULL_MODEL 작업 대기 중...'
-        ],
-        mockReply: (q) => `[AVEVA-AGENT] "${q}" → PML/배치 스크립트 검증 시뮬레이션을 완료했습니다.`
-      },
-      youtube: {
+youtube: {
         title: 'Youtube',
         subtitle: 'shorts_bot 기반 쇼츠 기획 · 합성 · 렌더링 자동화.',
         primaryBtn: '쇼츠 생성',
@@ -324,21 +297,21 @@
         mockReply: (q) => `[YOUTUBE-BOT] 주제 "${q}" → 대본 초안 및 렌더링 큐 등록(시뮬레이션) 완료.`
       },
       smartstore: {
-        title: 'NaverSmartStore',
-        subtitle: 'auto_sourcing.py · export_naver_xlsx.py 소싱 및 등록 자동화.',
+        title: 'SmartStore',
+        subtitle: 'auto_sourcing.py · export_smartstore_xlsx.py 소싱 및 등록 자동화.',
         primaryBtn: '소싱 시작',
         secondaryBtn: '엑셀 미리보기',
         path: 'D:\\CLAUDE\\smartstore',
         badge: '소싱 엔진 대기',
-        placeholder: '예: 키워드 소싱 실행 후 export_naver_xlsx.py로 파일 만들어줘',
+        placeholder: '예: 키워드 소싱 실행 후 export_smartstore_xlsx.py로 파일 만들어줘',
         cards: [
           { label: '소싱 엔진', value: 'auto_sourcing.py', sub: '키워드 · 마진 필터링' },
-          { label: '등록 변환', value: 'export_naver_xlsx.py', sub: '네이버 일괄등록 양식' },
+          { label: '등록 변환', value: 'export_smartstore_xlsx.py', sub: '네이버 일괄등록 양식' },
           { label: '최근 내보내기', value: '오늘 0건', sub: '대기 중인 XLSX 없음' }
         ],
         initialLogs: [
           '[STORE] auto_sourcing.py 준비 완료',
-          '[STORE] export_naver_xlsx.py 템플릿 검증 통과',
+          '[STORE] export_smartstore_xlsx.py 템플릿 검증 통과',
           '[READY] 소싱할 키워드나 명령을 입력하세요.'
         ],
         mockReply: (q) => `[STORE-BOT] "${q}" → 상품 필터링 및 네이버 등록용 XLSX 생성 시뮬레이션 완료.`
@@ -527,9 +500,8 @@
 
   document.querySelectorAll("header a, header button, nav a, nav button").forEach((el) => {
     const t = (el.textContent || "").toLowerCase();
-    if (t.includes("aveva")) el.addEventListener("click", () => (activeProfile = "aveva"));
-    if (t.includes("youtube")) el.addEventListener("click", () => (activeProfile = "youtube"));
-    if (t.includes("naver") || t.includes("smartstore")) el.addEventListener("click", () => (activeProfile = "naver"));
+        if (t.includes("youtube")) el.addEventListener("click", () => (activeProfile = "youtube"));
+    if (t.includes("smartstore") || t.includes("smartstore")) el.addEventListener("click", () => (activeProfile = "smartstore"));
   });
 
   const form = document.getElementById("promptForm");
