@@ -54,10 +54,7 @@
         </div>
 
         <div class="space-y-2 rounded-xl border border-black/10 bg-white p-3 text-xs">
-          <div class="flex items-center justify-between gap-2">
-            <span class="font-semibold">로컬 AI (Ollama)</span>
-            <input id="ollamaModel" value="qwen2.5vl:7b" aria-label="모델 이름" class="w-36 rounded-lg border border-black/15 bg-[#fafafa] px-2 py-1 font-mono text-[11px]" />
-          </div>
+          <input id="ollamaModel" type="hidden" value="qwen2.5vl:7b" />
           <details id="remoteBox">
             <summary class="cursor-pointer text-[11px] text-[#6e6e73]">다른 PC에서 접속할 때</summary>
             <div class="mt-2 space-y-1.5">
@@ -584,7 +581,7 @@
         statusEl.textContent = `읽기 완료 (${seconds}초). 인식한 형상: ${shapeName}. 치수 ${targets.length}개 중 ${read.length}개를 읽었습니다.` +
           (missing.length ? " 주황색 빈 칸을 채우고 '3D 반영'을 누르세요." : " 3D에 반영했습니다. 값이 도면과 맞는지 확인하세요.");
       } catch (err) {
-        statusEl.textContent = running.signal.reason === "thinking" ? "이 모델은 생각이 너무 길어 중단했습니다. 모델 이름을 qwen2.5vl:7b 로 바꿔 주세요."
+        statusEl.textContent = running.signal.reason === "thinking" ? "AI 답변이 너무 길어 중단했습니다. 다시 시도해 주세요."
           : running.signal.reason === "cancel" ? "해석을 취소했습니다."
           : running.signal.reason === "timeout" ? "5분 안에 끝나지 않아 중단했습니다. PowerShell 에서 'ollama ps' 결과를 확인해 주세요."
           : err instanceof TypeError && server
