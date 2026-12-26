@@ -114,6 +114,7 @@
               <button type="button" data-add="sphere" class="rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1 hover:bg-black/5 active:scale-95">+ 구</button>
             </div>
           </div>
+          <button id="traceOpen" type="button" class="w-full rounded-lg bg-[#1d1d1f] px-3 py-1.5 font-medium text-white hover:bg-black active:scale-95">도면 위에 단면 그려 회전체 만들기</button>
           <div id="shapeList" class="flex flex-wrap gap-1.5"></div>
           <div id="shapeFields" class="grid grid-cols-3 gap-2"></div>
           <button id="shapeDelete" type="button" class="hidden rounded-lg border border-red-300 px-2.5 py-1 text-red-600 hover:bg-red-50">선택한 도형 삭제</button>
@@ -121,6 +122,19 @@
       </aside>
     </section>
   </main>
+
+  <div id="traceView" class="fixed inset-0 z-50 hidden flex-col bg-[#14171c] text-white">
+    <div class="flex flex-wrap items-center gap-2 border-b border-white/10 px-4 py-2 text-xs">
+      <span id="traceGuide" class="mr-auto text-sm font-semibold"></span>
+      <label id="traceMmBox" class="hidden items-center gap-1">이 길이 = <input id="traceMm" type="number" min="0" step="0.1" class="w-24 rounded px-2 py-1 font-mono text-black" /> mm <button id="traceMmOk" type="button" class="rounded bg-[#0071e3] px-2.5 py-1">확인</button></label>
+      <label class="flex items-center gap-1"><input id="traceSnap" type="checkbox" checked /> 수평·수직 맞춤</label>
+      <button id="traceUndo" type="button" class="rounded bg-white/10 px-2.5 py-1 hover:bg-white/20">한 점 지우기</button>
+      <button id="traceReset" type="button" class="rounded bg-white/10 px-2.5 py-1 hover:bg-white/20">처음부터</button>
+      <button id="traceDone" type="button" class="rounded bg-[#0071e3] px-3 py-1 font-medium disabled:opacity-40">3D 만들기</button>
+      <button id="traceClose" type="button" class="rounded bg-white/10 px-2.5 py-1 hover:bg-white/20">닫기</button>
+    </div>
+    <canvas id="traceCanvas" class="min-h-0 w-full flex-1 cursor-crosshair touch-none"></canvas>
+  </div>
 
   <script type="module">
     import * as THREE from "https://esm.sh/three@0.170.0";
@@ -181,6 +195,9 @@
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.ROTATE, RIGHT: THREE.MOUSE.PAN };
+    // 휠 버튼을 눌렀을 때 브라우저의 자동 스크롤이 켜지지 않게 합니다.
+    renderer.domElement.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
 
     scene.add(new THREE.AmbientLight(0xffffff, 0.9));
     const dir = new THREE.DirectionalLight(0xffffff, 1.4);
@@ -466,7 +483,7 @@
         const hole = new THREE.Path();
         hole.absarc(0, 0, inner, 0, Math.PI * 2, true);
         s.holes.push(hole);
-        const geo = new THREE.ExtrudeGeometry(s, { depth: h, bevelEnabled: false, curveSegments: 3 });
+        const geo = new THREE.ExtrudeGeometry(s, { depth: h, bevelEnabled: false, curveSegments: 6 });
         geo.rotateX(-Math.PI / 2);
         meshGroup.add(new THREE.Mesh(geo, mat));
       } else if (mode === "bracket") {
@@ -655,6 +672,8 @@
         "hinge: two flat leaf plates with screw holes, joined by cylindrical knuckles around a pin. " +
         "flange: a round disc or ring. extrude_hole: a single rectangular block with one through hole. " +
         "bracket: a single bent piece whose side view is the letter L, with no pin and no knuckles. " +
+        "other: anything else. An assembly drawing (parts list table, numbered balloons, several different parts), a gear, shaft, housing or any more complex part is other. " +
+        "First set parts_list to true if the sheet has a table listing part names/materials/quantities or numbered balloons (an assembly drawing). " +
         "The views being arranged in an L pattern on the sheet does not make it a bracket. Look at the isometric view if there is one.";
       // [키, 도면 어디의 값인지] — 뷰와 위치를 알려줘야 7B 모델이 값을 뒤섞지 않습니다.
       const FIELDS = {
@@ -760,7 +779,12 @@
       };
 
       try {
-        const { shape } = await ask(shapePrompt, object({ shape: { type: "string", enum: Object.keys(SHAPES) } }));
+        const first = await ask(shapePrompt, object({ parts_list: { type: "boolean" }, shape: { type: "string", enum: [...Object.keys(SHAPES), "other"] } }));
+        const shape = first.parts_list === true ? "other" : first.shape;
+        if (shape === "other") {
+          statusEl.textContent = "지원하지 않는 도면입니다. 지금은 경첩, 관통홀 블록, 원형 플랜지, L-브래킷 단품만 자동으로 만듭니다. 아래 도형 칸의 단면 그리기를 써 보세요.";
+          return;
+        }
         if (!SHAPES[shape]) throw new Error("모델이 형상을 알려주지 않았습니다. 다시 시도해 주세요.");
         shapeSel.value = shape;
         shapeName = SHAPES[shape];
@@ -866,7 +890,8 @@
     const KINDS = {
       box: { name: "상자", dims: [["x", "가로 X", 40], ["y", "세로 Y", 30], ["z", "높이 Z", 20]] },
       cylinder: { name: "원통", dims: [["d", "지름", 30], ["h", "높이", 40]] },
-      sphere: { name: "구", dims: [["d", "지름", 30]] }
+      sphere: { name: "구", dims: [["d", "지름", 30]] },
+      revolve: { name: "회전체", dims: [] } // pts: [[반지름, 높이], …]
     };
     const POSITION = [["px", "위치 X"], ["py", "위치 Y"], ["pz", "바닥 Z"]];
     const shapeList = document.getElementById("shapeList");
@@ -888,10 +913,11 @@
       items.forEach((it, index) => {
         const geo = it.kind === "box" ? new THREE.BoxGeometry(it.x, it.z, it.y)
           : it.kind === "cylinder" ? new THREE.CylinderGeometry(it.d / 2, it.d / 2, it.h, 12)
-          : new THREE.SphereGeometry(it.d / 2, 10, 6);
-        const height = it.kind === "box" ? it.z : it.kind === "cylinder" ? it.h : it.d;
+          : it.kind === "sphere" ? new THREE.SphereGeometry(it.d / 2, 10, 6)
+          : new THREE.LatheGeometry([...it.pts, it.pts[0]].map(([r, h]) => new THREE.Vector2(r, h)), 24);
+        const height = it.kind === "box" ? it.z : it.kind === "cylinder" ? it.h : it.kind === "sphere" ? it.d : 0;
         const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-          color: index === selected ? 0xfacc15 : 0x94a3b8, metalness: 0.2, roughness: 0.5, flatShading: true
+          color: index === selected ? 0xfacc15 : 0x94a3b8, metalness: 0.2, roughness: 0.5, flatShading: true, side: THREE.DoubleSide
         }));
         mesh.position.set(it.px, it.pz + height / 2, -it.py);
         mesh.userData.index = index;
@@ -912,6 +938,15 @@
       }));
       const it = items[selected];
       shapeDelete.classList.toggle("hidden", !it);
+      queueMicrotask(() => {
+        if (it?.kind !== "revolve" || items[selected] !== it) return;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "단면 점 다시 고치기";
+        button.className = "col-span-3 rounded-lg border border-black/15 px-2.5 py-1 hover:bg-black/5";
+        button.addEventListener("click", () => openTrace(it));
+        shapeFields.prepend(button);
+      });
       shapeFields.replaceChildren(...(it ? [...KINDS[it.kind].dims, ...POSITION] : []).map(([key, name]) => {
         const label = document.createElement("label");
         label.className = "space-y-1";
@@ -996,6 +1031,17 @@
           return;
         }
         const ring = (z) => Array.from({ length: 12 }, (_, i) => [i, i + 1].map((k) => V(it.d / 2 * Math.sin(k * Math.PI / 6), it.d / 2 * Math.cos(k * Math.PI / 6), z))).flat();
+        if (it.kind === "revolve") {
+          const circle = (r, h) => Array.from({ length: 24 }, (_, i) => [i, i + 1].map((k) => V(r * Math.sin(k * Math.PI / 12), r * Math.cos(k * Math.PI / 12), h))).flat();
+          const value = (i, at, label, factor, anySign) => ({
+            label, anySign, value: () => Math.round(it.pts[i][at] * factor * 100) / 100,
+            set: (v) => { it.pts[i][at] = v / factor; drawSolids(); refreshEdges(); }
+          });
+          it.pts.forEach(([r, h], i) => {
+            if (r > 0.01) list.push({ id: `s${index}r${i}`, name: `회전체 원 ${i + 1}`, owner: index, points: circle(r, h), fields: [value(i, 0, "지름", 2, false), value(i, 1, "높이 위치", 1, true)] });
+          });
+          return;
+        }
         if (it.kind === "sphere") return add("c", "둘레", ["d"], ring(height / 2));
         add("t", "윗원", ["d"], ring(height));
         add("b", "아랫원", ["d"], ring(0));
@@ -1109,7 +1155,7 @@
     });
     renderer.domElement.addEventListener("pointerup", (e) => {
       // 돌리기 위한 끌기는 선택이 아닙니다.
-      if (!pressed || Math.hypot(e.clientX - pressed[0], e.clientY - pressed[1]) > 4) return;
+      if (e.button !== 0 || !pressed || Math.hypot(e.clientX - pressed[0], e.clientY - pressed[1]) > 4) return;
       const edge = edgeAt(e.clientX, e.clientY);
       if (edge) {
         selectedEdge = edge.id;
@@ -1131,6 +1177,192 @@
     });
     shapeDelete.addEventListener("click", closeEdge);
     wireBtn.addEventListener("click", () => refreshEdges());
+    // ---- 도면 위에 단면을 따라 그려 회전체 만들기 ----
+    const traceView = document.getElementById("traceView");
+    const traceCanvas = document.getElementById("traceCanvas");
+    const traceGuide = document.getElementById("traceGuide");
+    const traceMm = document.getElementById("traceMm");
+    const traceMmBox = document.getElementById("traceMmBox");
+    const traceDone = document.getElementById("traceDone");
+    // axis: 중심선 두 점, ref: 길이를 아는 두 점, points: 단면 점 (모두 도면 픽셀 좌표)
+    let trace = { axis: [], ref: [], mm: 0, points: [] };
+    let editing = null, view = { scale: 1, x: 0, y: 0 }, drag = null;
+
+    const traceStep = () => trace.axis.length < 2 ? "axis" : !(trace.ref.length === 2 && trace.mm > 0) ? "ref" : "points";
+
+    function paintTrace() {
+      const step = traceStep();
+      traceGuide.textContent = step === "axis" ? "1/3  회전 중심선 위의 두 점을 누르세요 (휠: 확대, 끌기: 이동)"
+        : step === "ref" ? (trace.ref.length < 2 ? "2/3  길이를 아는 치수의 양 끝 두 점을 누르세요" : "2/3  그 길이(mm)를 넣고 확인을 누르세요")
+        : `3/3  중심선 한쪽의 단면 외곽을 순서대로 누르세요 (${trace.points.length}점, 3점 이상이면 만들 수 있어요)`;
+      const needMm = step === "ref" && trace.ref.length === 2;
+      traceMmBox.classList.toggle("hidden", !needMm);
+      traceMmBox.classList.toggle("flex", needMm);
+      traceDone.disabled = step !== "points" || trace.points.length < 3;
+      const ratio = window.devicePixelRatio || 1;
+      traceCanvas.width = traceCanvas.clientWidth * ratio;
+      traceCanvas.height = traceCanvas.clientHeight * ratio;
+      const ctx = traceCanvas.getContext("2d");
+      ctx.scale(ratio, ratio);
+      ctx.translate(view.x, view.y);
+      ctx.scale(view.scale, view.scale);
+      ctx.drawImage(preview, 0, 0);
+      const line = (points, color, close, dash = []) => {
+        ctx.strokeStyle = ctx.fillStyle = color;
+        ctx.lineWidth = 2 / view.scale;
+        ctx.setLineDash(dash.map((d) => d / view.scale));
+        ctx.beginPath();
+        points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        if (close) ctx.closePath();
+        ctx.stroke();
+        ctx.setLineDash([]);
+        for (const [x, y] of points) { ctx.beginPath(); ctx.arc(x, y, 4 / view.scale, 0, Math.PI * 2); ctx.fill(); }
+      };
+      line(trace.axis, "#ef4444", false, [12, 4, 2, 4]);
+      line(trace.ref, "#16a34a", false);
+      line(trace.points, "#0071e3", trace.points.length > 2);
+    }
+
+    function fitTrace() {
+      const scale = Math.min(traceCanvas.clientWidth / preview.width, traceCanvas.clientHeight / preview.height);
+      view = { scale, x: (traceCanvas.clientWidth - preview.width * scale) / 2, y: (traceCanvas.clientHeight - preview.height * scale) / 2 };
+    }
+
+    function openTrace(item) {
+      if (!preview.width || !preview.height) return (statusEl.textContent = "먼저 도면 파일을 선택해 주세요.");
+      editing = item || null;
+      if (item) {
+        // 지금 치수(mm)를 도면 위의 점으로 되돌립니다.
+        const t = item.trace;
+        const { origin, u, n, perPixel } = traceFrame(t);
+        trace = {
+          axis: t.axis.map((q) => [...q]), ref: t.ref.map((q) => [...q]), mm: t.mm,
+          points: item.pts.map(([r, h]) => [0, 1].map((i) => origin[i] + u[i] * (h + t.base) / perPixel + n[i] * t.side * r / perPixel))
+        };
+      } else if (trace.page !== preview.toDataURL().length) {
+        trace = { axis: [], ref: [], mm: 0, points: [] };
+      }
+      trace.page = preview.toDataURL().length;
+      traceView.classList.remove("hidden");
+      traceView.classList.add("flex");
+      traceMm.value = trace.mm || "";
+      fitTrace();
+      paintTrace();
+    }
+
+    function closeTrace() {
+      traceView.classList.add("hidden");
+      traceView.classList.remove("flex");
+    }
+
+    // 중심선 방향(u), 수직 방향(n), 픽셀당 mm
+    function traceFrame(t) {
+      const [a, b] = t.axis;
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const u = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+      return { origin: a, u, n: [-u[1], u[0]], perPixel: t.mm / Math.hypot(t.ref[1][0] - t.ref[0][0], t.ref[1][1] - t.ref[0][1]) };
+    }
+
+    function makeRevolve() {
+      const { origin, u, n, perPixel } = traceFrame(trace);
+      const raw = trace.points.map(([x, y]) => {
+        const d = [x - origin[0], y - origin[1]];
+        return { across: (d[0] * n[0] + d[1] * n[1]) * perPixel, along: (d[0] * u[0] + d[1] * u[1]) * perPixel };
+      });
+      const side = raw.reduce((sum, q) => sum + q.across, 0) < 0 ? -1 : 1;
+      const base = Math.min(...raw.map((q) => q.along));
+      const two = (v) => Math.round(v * 100) / 100;
+      const pts = raw.map((q) => [two(Math.max(0, q.across * side)), two(q.along - base)]);
+      const data = { axis: trace.axis, ref: trace.ref, mm: trace.mm, side, base };
+      closeTrace();
+      if (editing && items.includes(editing)) {
+        Object.assign(editing, { pts, trace: data });
+        select(items.indexOf(editing));
+      } else {
+        items.push({ kind: "revolve", px: 0, py: 0, pz: 0, pts, trace: data });
+        select(items.length - 1);
+      }
+      // 큰 부품도 화면에 다 들어오게 시점을 맞춥니다.
+      const size = Math.max(...pts.map(([r, h]) => Math.max(r * 2, h)), 60);
+      controls.target.set(0, size * 0.25, 0);
+      camera.position.set(size, size * 0.85, size * 1.1);
+      camera.far = Math.max(2000, size * 10);
+      camera.updateProjectionMatrix();
+      controls.update();
+    }
+
+    const toImage = (e) => {
+      const box = traceCanvas.getBoundingClientRect();
+      return [(e.clientX - box.left - view.x) / view.scale, (e.clientY - box.top - view.y) / view.scale];
+    };
+
+    function snap(point, previous) {
+      if (!previous || !document.getElementById("traceSnap").checked) return point;
+      const [dx, dy] = [point[0] - previous[0], point[1] - previous[1]];
+      if (Math.abs(dy) < Math.abs(dx) * 0.07) return [point[0], previous[1]];
+      if (Math.abs(dx) < Math.abs(dy) * 0.07) return [previous[0], point[1]];
+      return point;
+    }
+
+    function addTracePoint(raw) {
+      const step = traceStep();
+      if (step === "axis") trace.axis.push(snap(raw, trace.axis[0]));
+      else if (step === "ref") { if (trace.ref.length < 2) trace.ref.push(snap(raw, trace.ref[0])); }
+      else trace.points.push(snap(raw, trace.points.at(-1)));
+    }
+
+    traceCanvas.addEventListener("pointerdown", (e) => {
+      traceCanvas.setPointerCapture(e.pointerId);
+      const at = toImage(e);
+      const index = e.button === 0 ? trace.points.findIndex((q) => Math.hypot(q[0] - at[0], q[1] - at[1]) * view.scale < 6) : -1;
+      drag = { x: e.clientX, y: e.clientY, view: { ...view }, index, moved: false, button: e.button };
+      e.preventDefault();
+    });
+    traceCanvas.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const [dx, dy] = [e.clientX - drag.x, e.clientY - drag.y];
+      if (Math.hypot(dx, dy) > 4) drag.moved = true;
+      if (!drag.moved) return;
+      if (drag.index >= 0) trace.points[drag.index] = toImage(e); // 점 옮기기
+      else view = { ...drag.view, x: drag.view.x + dx, y: drag.view.y + dy };
+      paintTrace();
+    });
+    traceCanvas.addEventListener("pointerup", (e) => {
+      if (drag && !drag.moved && drag.button === 0 && drag.index < 0) addTracePoint(toImage(e));
+      drag = null;
+      paintTrace();
+    });
+    traceCanvas.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const [x, y] = toImage(e);
+      const scale = THREE.MathUtils.clamp(view.scale * Math.exp(-e.deltaY * 0.0015), 0.05, 20);
+      view = { scale, x: view.x + x * (view.scale - scale), y: view.y + y * (view.scale - scale) };
+      paintTrace();
+    }, { passive: false });
+
+    document.getElementById("traceOpen").addEventListener("click", () => openTrace());
+    document.getElementById("traceClose").addEventListener("click", closeTrace);
+    document.getElementById("traceReset").addEventListener("click", () => {
+      trace = { axis: [], ref: [], mm: 0, points: [], page: trace.page };
+      traceMm.value = "";
+      paintTrace();
+    });
+    document.getElementById("traceUndo").addEventListener("click", () => {
+      if (trace.points.length) trace.points.pop();
+      else if (trace.mm) trace.mm = 0;
+      else if (trace.ref.length) trace.ref.pop();
+      else trace.axis.pop();
+      paintTrace();
+    });
+    const confirmMm = () => {
+      if (Number(traceMm.value) > 0) trace.mm = Number(traceMm.value);
+      paintTrace();
+    };
+    document.getElementById("traceMmOk").addEventListener("click", confirmMm);
+    traceMm.addEventListener("keydown", (e) => { if (e.key === "Enter") confirmMm(); });
+    traceDone.addEventListener("click", makeRevolve);
+    window.addEventListener("resize", () => { if (!traceView.classList.contains("hidden")) paintTrace(); });
+
     drawSolids();
     showSolidPanel();
 
