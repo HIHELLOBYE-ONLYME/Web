@@ -100,8 +100,7 @@
 
       <!-- 가운데: 메뉴 3개 -->
       <nav class="flex items-center gap-5 sm:gap-9" aria-label="주요 메뉴">
-        <button
-          data-tab="youtube"
+        <button data-tab="view3d" class="nav-item relative py-1 text-[12px] font-medium tracking-tight text-apple-text/80 transition-colors hover:text-apple-text sm:text-[13px]">3D View</button>`n        <button data-tab="youtube"
           class="nav-item relative py-1 text-[12px] font-medium tracking-tight text-apple-text/80 transition-colors hover:text-apple-text sm:text-[13px]"
         >
           Youtube
@@ -218,6 +217,53 @@
         </div>
       </div>
     </section>
+  <section id="cadWorkspace" class="mt-6 hidden grid-cols-1 gap-4 text-left lg:grid-cols-12">
+  <div class="overflow-hidden rounded-2xl border border-black/10 bg-[#14171c] text-white lg:col-span-7">
+    <div class="flex items-center justify-between border-b border-white/10 px-4 py-2.5 text-xs">
+      <span class="font-mono text-zinc-300">Viewport · Drag Orbit / Wheel Zoom</span>
+      <div class="flex gap-2">
+        <button id="cadWireBtn" type="button" class="rounded bg-white/10 px-2.5 py-1 hover:bg-white/20">와이어</button>
+        <button id="cadResetBtn" type="button" class="rounded bg-white/10 px-2.5 py-1 hover:bg-white/20">리셋</button>
+      </div>
+    </div>
+    <div id="cadCanvasHost" class="h-[440px] w-full"></div>
+  </div>
+  <aside class="space-y-3 rounded-2xl border border-black/10 bg-apple-surface p-4 lg:col-span-5">
+    <div class="flex items-center justify-between">
+      <h2 class="text-sm font-semibold text-apple-text">2D 도면 불러오기</h2>
+      <label class="cursor-pointer rounded-full bg-apple-blue px-3.5 py-1.5 text-xs font-medium text-white hover:bg-apple-blueHover">
+        파일 선택
+        <input id="cadFileInput" type="file" accept=".png,.jpg,.jpeg,.webp,.pdf" class="hidden" />
+      </label>
+    </div>
+    <div class="overflow-hidden rounded-xl border border-black/10 bg-white p-2">
+      <canvas id="cadPreviewCanvas" class="max-h-44 w-full object-contain"></canvas>
+    </div>
+    <div class="grid grid-cols-3 gap-2 text-xs">
+      <label class="space-y-1">
+        <span class="text-apple-muted">폭/외경</span>
+        <input id="cadW" type="number" value="80" min="10" max="400" class="w-full rounded-lg border border-apple-border bg-white px-2 py-1.5 font-mono" />
+      </label>
+      <label class="space-y-1">
+        <span class="text-apple-muted">깊이/내경</span>
+        <input id="cadD" type="number" value="44" min="4" max="300" class="w-full rounded-lg border border-apple-border bg-white px-2 py-1.5 font-mono" />
+      </label>
+      <label class="space-y-1">
+        <span class="text-apple-muted">높이/두께</span>
+        <input id="cadH" type="number" value="24" min="4" max="300" class="w-full rounded-lg border border-apple-border bg-white px-2 py-1.5 font-mono" />
+      </label>
+    </div>
+    <div class="flex gap-2">
+      <select id="cadShape" class="rounded-lg border border-apple-border bg-white px-2.5 py-1.5 text-xs">
+        <option value="extrude_hole">관통홀 블록</option>
+        <option value="flange">원형 플랜지</option>
+        <option value="bracket">L-브래킷</option>
+      </select>
+      <button id="cadBuildBtn" type="button" class="flex-1 rounded-lg bg-apple-text px-3 py-1.5 text-xs font-medium text-white">3D 반영</button>
+    </div>
+    <pre id="cadJsonOut" class="h-24 overflow-auto rounded-xl bg-[#1d1d1f] p-3 font-mono text-[11px] text-emerald-300"></pre>
+  </aside>
+</section>
   </main>
 
   <!-- 푸터 -->
@@ -556,6 +602,166 @@ youtube: {
   if (form) form.addEventListener("submit", triggerRun, true);
   if (runBtn) runBtn.addEventListener("click", triggerRun, true);
 })();
+</script>
+<script type="module">
+import * as THREE from "https://esm.sh/three@0.170.0";
+import { OrbitControls } from "https://esm.sh/three@0.170.0/examples/jsm/controls/OrbitControls.js";
+import * as pdfjsLib from "https://esm.sh/pdfjs-dist@4.8.69/build/pdf.min.mjs";
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = "https://esm.sh/pdfjs-dist@4.8.69/build/pdf.worker.min.mjs";
+
+const host = document.getElementById("cadCanvasHost");
+const section = document.getElementById("cadWorkspace");
+const preview = document.getElementById("cadPreviewCanvas");
+const fileInput = document.getElementById("cadFileInput");
+const shapeSel = document.getElementById("cadShape");
+const wInput = document.getElementById("cadW");
+const dInput = document.getElementById("cadD");
+const hInput = document.getElementById("cadH");
+const jsonOut = document.getElementById("cadJsonOut");
+const wireBtn = document.getElementById("cadWireBtn");
+const resetBtn = document.getElementById("cadResetBtn");
+const buildBtn = document.getElementById("cadBuildBtn");
+
+if (host && section) {
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x14171c);
+  const camera = new THREE.PerspectiveCamera(42, Math.max(host.clientWidth, 1) / 440, 0.1, 2000);
+  camera.position.set(130, 110, 140);
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(Math.max(host.clientWidth, 1), 440);
+  host.appendChild(renderer.domElement);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+  const dir = new THREE.DirectionalLight(0xffffff, 1.4);
+  dir.position.set(120, 180, 100);
+  scene.add(dir);
+  scene.add(new THREE.GridHelper(240, 24, 0x3b4252, 0x242933));
+
+  let meshGroup = new THREE.Group();
+  let wireframe = false;
+  scene.add(meshGroup);
+
+  function buildMesh() {
+    scene.remove(meshGroup);
+    meshGroup = new THREE.Group();
+    const w = Math.max(10, Number(wInput.value) || 80);
+    const d = Math.max(4, Number(dInput.value) || 44);
+    const h = Math.max(4, Number(hInput.value) || 24);
+    const mode = shapeSel.value;
+    const mat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.25, roughness: 0.45, wireframe });
+
+    if (mode === "flange") {
+      const outer = w * 0.5;
+      const inner = Math.min(outer * 0.55, d * 0.4);
+      const shape = new THREE.Shape();
+      shape.absarc(0, 0, outer, 0, Math.PI * 2, false);
+      const hole = new THREE.Path();
+      hole.absarc(0, 0, inner, 0, Math.PI * 2, true);
+      shape.holes.push(hole);
+      const geo = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false, curveSegments: 36 });
+      geo.rotateX(-Math.PI / 2);
+      meshGroup.add(new THREE.Mesh(geo, mat));
+    } else if (mode === "bracket") {
+      const s = new THREE.Shape();
+      s.moveTo(0, 0);
+      s.lineTo(w, 0);
+      s.lineTo(w, h);
+      s.lineTo(h, h);
+      s.lineTo(h, d + h);
+      s.lineTo(0, d + h);
+      s.closePath();
+      const geo = new THREE.ExtrudeGeometry(s, { depth: Math.max(10, h * 1.2), bevelEnabled: false });
+      meshGroup.add(new THREE.Mesh(geo, mat));
+    } else {
+      const hw = w * 0.5, hh = h * 0.5;
+      const s = new THREE.Shape();
+      s.moveTo(-hw, -hh); s.lineTo(hw, -hh); s.lineTo(hw, hh); s.lineTo(-hw, hh); s.closePath();
+      const hole = new THREE.Path();
+      const r = Math.min(hw, hh, d * 0.35);
+      hole.absarc(0, 0, Math.max(2, r), 0, Math.PI * 2, true);
+      s.holes.push(hole);
+      const geo = new THREE.ExtrudeGeometry(s, { depth: d, bevelEnabled: false });
+      meshGroup.add(new THREE.Mesh(geo, mat));
+    }
+
+    const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(w, h, d));
+    meshGroup.add(new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x94a3b8 })));
+    scene.add(meshGroup);
+    jsonOut.textContent = JSON.stringify({ shape: mode, width: w, depth: d, height: h }, null, 2);
+  }
+
+  function estimateFromCanvas() {
+    const ctx = preview.getContext("2d");
+    if (!ctx || !preview.width || !preview.height) return;
+    const { data } = ctx.getImageData(0, 0, preview.width, preview.height);
+    let dark = 0, total = data.length / 4;
+    for (let i = 0; i < data.length; i += 4) {
+      if ((data[i] + data[i + 1] + data[i + 2]) / 3 < 180) dark++;
+    }
+    const ratio = preview.width / Math.max(preview.height, 1);
+    const density = dark / Math.max(total, 1);
+    if (ratio > 1.35 && density < 0.12) shapeSel.value = "bracket";
+    else if (Math.abs(ratio - 1) < 0.25) shapeSel.value = "flange";
+    else shapeSel.value = "extrude_hole";
+    wInput.value = Math.round(Math.min(240, Math.max(40, ratio * 75)));
+    dInput.value = Math.round(Math.min(160, Math.max(20, density * 320 + 24)));
+    buildMesh();
+  }
+
+  async function drawSource(file) {
+    const ctx = preview.getContext("2d");
+    if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) {
+      const buf = await file.arrayBuffer();
+      const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+      const page = await pdf.getPage(1);
+      const vp = page.getViewport({ scale: 1.0 });
+      preview.width = vp.width;
+      preview.height = vp.height;
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      estimateFromCanvas();
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      preview.width = img.naturalWidth || 400;
+      preview.height = img.naturalHeight || 300;
+      ctx.drawImage(img, 0, 0);
+      estimateFromCanvas();
+    };
+    img.src = URL.createObjectURL(file);
+  }
+
+  fileInput?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    if (f) drawSource(f);
+  });
+  buildBtn?.addEventListener("click", buildMesh);
+  shapeSel?.addEventListener("change", buildMesh);
+  wireBtn?.addEventListener("click", () => { wireframe = !wireframe; buildMesh(); });
+  resetBtn?.addEventListener("click", () => { camera.position.set(130, 110, 140); controls.update(); });
+
+  const syncTab = () => {
+    const active = document.querySelector('[data-tab="view3d"]')?.classList.contains("text-apple-blue");
+    section.classList.toggle("hidden", !active);
+    if (active) {
+      renderer.setSize(Math.max(host.clientWidth, 1), 440);
+      camera.aspect = Math.max(host.clientWidth, 1) / 440;
+      camera.updateProjectionMatrix();
+    }
+  };
+  document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => setTimeout(syncTab, 0)));
+  window.addEventListener("resize", syncTab);
+
+  buildMesh();
+  (function loop() {
+    requestAnimationFrame(loop);
+    controls.update();
+    renderer.render(scene, camera);
+  })();
+}
 </script>
 </body>
 </html>
