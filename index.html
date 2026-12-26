@@ -47,6 +47,27 @@
       </div>
 
       <aside class="space-y-3 rounded-2xl border border-black/10 bg-[#fafafa] p-4">
+        <div class="space-y-2 rounded-xl border border-black/10 bg-white p-3 text-xs">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold">라이브러리</span>
+            <div class="flex gap-1.5">
+              <button id="libSaveBtn" type="button" class="rounded-lg border border-black/15 bg-white px-2.5 py-1 hover:bg-black/5 active:scale-95">저장</button>
+              <button id="libLoadBtn" type="button" class="rounded-lg border border-black/15 bg-white px-2.5 py-1 hover:bg-black/5 active:scale-95">불러오기</button>
+            </div>
+          </div>
+          <form id="libForm" class="hidden space-y-1.5">
+            <div class="grid grid-cols-2 gap-1.5">
+              <input id="libType" required placeholder="장비 종류" aria-label="장비 종류" class="w-full rounded-lg border border-black/15 bg-[#fafafa] px-2 py-1.5" />
+              <input id="libVariant" required placeholder="사양" aria-label="사양" class="w-full rounded-lg border border-black/15 bg-[#fafafa] px-2 py-1.5" />
+            </div>
+            <input id="libName" required placeholder="이름" aria-label="이름" class="w-full rounded-lg border border-black/15 bg-[#fafafa] px-2 py-1.5" />
+            <input id="libMemo" placeholder="메모 (선택)" aria-label="메모" class="w-full rounded-lg border border-black/15 bg-[#fafafa] px-2 py-1.5" />
+            <button id="libSubmit" type="submit" class="w-full rounded-lg bg-[#1d1d1f] px-3 py-1.5 font-medium text-white active:scale-95">저장하기</button>
+          </form>
+          <div id="libList" class="hidden max-h-52 space-y-1 overflow-auto"></div>
+          <input id="libFile" type="file" multiple accept=".json,.png,.jpg,.jpeg,.webp,.pdf" class="hidden" />
+          <div id="libStatus" role="status" class="text-[11px] text-[#6e6e73] empty:hidden"></div>
+        </div>
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-semibold">2D 도면 불러오기</h2>
           <label class="cursor-pointer rounded-full bg-[#0071e3] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#0062c4]">
@@ -378,8 +399,10 @@
 
     // 이전 결과가 새 결과로 보이지 않도록 화면과 치수를 비웁니다.
     let hideValve = () => {}; // 밸브 칸이 준비되면 채워집니다.
+    let sourceFile = null, lastRead = {}; // 라이브러리에 저장할 도면과 AI 가 읽은 값
     let showValve = () => [];
     function clearResult() {
+      lastRead = {};
       hideValve();
       for (const el of Object.values(hingeInputs)) { el.value = ""; el.style.borderColor = ""; }
       overrides = {};
@@ -640,6 +663,7 @@
     pageNext.addEventListener("click", () => changePage(Number(pageSelect.value) + 1));
 
     async function drawSource(file) {
+      sourceFile = file;
       const ctx = preview.getContext("2d");
       const ticket = ++loading;
       pdfText = "";
@@ -674,7 +698,7 @@
 
     fileInput.addEventListener("change", (e) => {
       const f = e.target.files?.[0];
-      if (f) { clearResult(); statusEl.textContent = ""; drawSource(f); }
+      if (f) { openedPath = ""; clearResult(); statusEl.textContent = ""; drawSource(f); }
     });
 
     localStorage.removeItem("hyeon_gemini_key"); // 예전에 저장한 API 키 삭제
@@ -847,6 +871,7 @@
           if (!Object.keys(basic).every((k) => valid(parsed[k]))) throw new Error(`치수를 다 읽지 못했습니다 (${seconds}초). 다시 시도해 주세요.`);
           for (const [k, el] of Object.entries(basic)) el.value = parsed[k];
           buildMesh();
+          lastRead = { width: parsed.width, depth: parsed.depth, height: parsed.height };
           statusEl.textContent = "";
           return;
         }
@@ -872,6 +897,7 @@
         if (width) { hingeInputs.corner_hole_x.value = round(width * 0.3675); hingeInputs.mid_hole_x.value = round(width * 0.175); }
         if (length) hingeInputs.corner_hole_y.value = round(length / 3);
         buildMesh();
+        lastRead = Object.fromEntries(read);
         const missing = missingHinge();
         statusEl.textContent = missing.length ? "주황색 칸을 채우고 '3D 반영'을 누르세요." : "";
       } catch (err) {
@@ -1810,6 +1836,7 @@
       });
       valveAngle.value = 0;
       setValve(true);
+      lastRead = read;
       valvePanel.scrollIntoView({ block: "nearest" });
       return VALVE.filter(([key]) => key in read).map(([key, name]) => `${name} ${read[key]}`);
     };
@@ -1828,6 +1855,284 @@
       drawSolids();
       buildValve();
       refreshEdges();
+    });
+
+    // ---- 라이브러리: 도면·모델·미리보기를 장비 종류/사양/이름 폴더에 저장 ----
+    const libForm = document.getElementById("libForm"), libList = document.getElementById("libList"), libStatus = document.getElementById("libStatus");
+    const libType = document.getElementById("libType"), libVariant = document.getElementById("libVariant"), libName = document.getElementById("libName");
+    const libMemo = document.getElementById("libMemo"), libSubmit = document.getElementById("libSubmit"), libFile = document.getElementById("libFile");
+    const TYPE_NAMES = { hinge: "경첩", flange: "플랜지", extrude_hole: "블록", bracket: "브래킷" };
+    const canUseFolder = "showDirectoryPicker" in window;
+    let openedPath = "", overwriteAsk = "";
+
+    const currentKind = () => (valveOn ? "valve" : built ? shapeSel.value : items.length ? "primitives" : null);
+    const safeName = (text) => {
+      const name = text.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/[. ]+$/, "").trim().slice(0, 80);
+      return !name ? "_" : /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name) ? "_" + name : name;
+    };
+
+    // 모델 정보: 단위 mm, 원점은 바닥 중앙, Z 가 위쪽
+    function hierarchyOf(kind) {
+      const two = (n) => Math.round(n * 100) / 100;
+      const primitives = items.map((it, i) => ({
+        name: `${KINDS[it.kind].name} ${i + 1}`, type: it.kind, position: [it.px, it.py, it.pz],
+        ...Object.fromEntries(KINDS[it.kind].dims.map(([k]) => [k, it[k]])), ...(it.pts ? { profile_rz: it.pts } : {})
+      }));
+      const equipment = { name: libName.value.trim(), type: kind, parts: [], nozzles: [], primitives };
+      if (kind === "valve") {
+        const v = valve, top = v.H1 + v.H2;
+        equipment.parts = [
+          { name: "몸체", type: "ring", center: [0, 0, v.H1], axis: [0, 1, 0], od_front: flangeOd(1), od_back: flangeOd(-1), bore: v.d, length: v.L },
+          { name: "디스크", type: "disc", center: [0, 0, v.H1], rotation_axis: { point: [0, v.e, v.H1], direction: [0, 0, 1] }, diameter: two(v.d - 2), thickness: v.t, open_deg: Number(valveAngle.value), travel_deg: [0, 90] },
+          { name: "축", type: "cylinder", position: [0, v.e, 0], diameter: v.shaft, height: two(top + v.H3 + v.H4 * 0.12) },
+          { name: "브래킷", type: "box", base_center: [0, 0, top], size: [two(Math.max(Math.max(v.shaft * 0.95, v.shaft / 2 + 12) * 3.2, v.od * 0.34)), two(Math.max(Math.max(v.shaft * 0.95, v.shaft / 2 + 12) * 2.6, v.od * 0.26)), v.H3] },
+          { name: "구동기(외형)", type: "box", base_center: [v.ax, 0, top + v.H3], size: [v.aw, v.ad, v.H4] }
+        ];
+        equipment.nozzles = [[-1, 1], [1, -1]].map(([dir, side], i) => ({ name: `N${i + 1}`, position: [0, dir * v.L / 2, v.H1], direction: [0, dir, 0], bore: v.d, pcd: v.pcd, flange_od: flangeOd(side) }));
+      } else if (kind === "hinge") {
+        const model = hingeModel(Object.fromEntries(Object.entries(hingeInputs).map(([k, el]) => [k, Number(el.value)])));
+        equipment.parts = [
+          ...model.leaves.map((leaf, i) => ({
+            name: `날개 ${i + 1}`, type: "plate", side: leaf.side, width_from_axis: leaf.w, thickness: leaf.t, y: [leaf.y0, leaf.y1],
+            corner_r: leaf.corners.map((c) => c.r), holes: leaf.holes.map((h) => ({ x: two(leaf.side * h.x), y: h.y, diameter: h.d, countersink: h.csk }))
+          })),
+          ...model.knuckles.map((k, i) => ({ name: `너클 ${i + 1}`, type: "tube", center_xz: [0, model.axis], y: [two(k.y0), two(k.y1)], od: k.od, bore: k.bore })),
+          ...model.heads.map((h, i) => ({ name: `핀머리 ${i + 1}`, type: "pin_head", y: two(h.y), direction: h.sign, od: h.od, flat: h.flat, fillet: h.fillet }))
+        ];
+      } else if (TYPE_NAMES[kind]) {
+        equipment.parts = [{ name: TYPE_NAMES[kind], type: kind, width: Number(wInput.value), depth: Number(dInput.value), height: Number(hInput.value) }];
+      }
+      return equipment;
+    }
+
+    function modelData(kind) {
+      let values = {};
+      if (kind === "valve") values = { ...valve };
+      else if (kind === "hinge") values = Object.fromEntries(Object.entries(hingeInputs).filter(([, el]) => el.value !== "").map(([k, el]) => [k, Number(el.value)]));
+      else if (TYPE_NAMES[kind]) values = { width: Number(wInput.value), depth: Number(dInput.value), height: Number(hInput.value) };
+      const read = { ...lastRead };
+      return {
+        format: "hyeon-library", version: 1, name: libName.value.trim(), type: libType.value.trim(), variant: libVariant.value.trim(), memo: libMemo.value.trim(),
+        saved_at: new Date().toISOString(), units: "mm", coordinates: { origin: "바닥 중앙", up: "+Z", x: "폭", y: kind === "valve" ? "배관(유동) 방향" : "깊이(축)" },
+        source: sourceFile ? { file: drawingName(), original_name: sourceFile.name, page: pdfDoc ? Number(pageSelect.value) : 1 } : null,
+        dimensions: {
+          values, read_by_ai: read,
+          corrected: Object.keys(read).filter((k) => k in values && read[k] !== values[k]),
+          not_read: Object.keys(values).filter((k) => !(k in read))
+        },
+        hierarchy: hierarchyOf(kind),
+        state: { kind, valve: kind === "valve" ? valve : null, angle: Number(valveAngle.value), hinge: kind === "hinge" ? values : null, overrides, basic: values, items }
+      };
+    }
+
+    const drawingName = () => "drawing" + (sourceFile.name.match(/\.[a-z0-9]+$/i)?.[0].toLowerCase() || (sourceFile.type === "application/pdf" ? ".pdf" : ".png"));
+    async function filesOf(kind) {
+      renderer.render(scene, camera);
+      const shot = await new Promise((done) => renderer.domElement.toBlob(done, "image/png"));
+      const list = [["model.json", new Blob([JSON.stringify(modelData(kind), null, 2)], { type: "application/json" })], ["preview.png", shot]];
+      if (sourceFile) list.push([drawingName(), sourceFile]);
+      return list;
+    }
+
+    // 폴더 접근 권한은 브라우저에 기억해 둡니다.
+    const handleStore = (mode, run) => new Promise((done, fail) => {
+      const open = indexedDB.open("hyeon_library", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("handles");
+      open.onerror = () => fail(open.error);
+      open.onsuccess = () => {
+        const request = run(open.result.transaction("handles", mode).objectStore("handles"));
+        request.onsuccess = () => done(request.result);
+        request.onerror = () => fail(request.error);
+      };
+    });
+    let libraryDir = null;
+    handleStore("readonly", (store) => store.get("library")).then((h) => { libraryDir = h || null; }).catch(() => {});
+
+    async function library() {
+      const options = { mode: "readwrite" };
+      if (libraryDir && (await libraryDir.queryPermission(options)) !== "granted" && (await libraryDir.requestPermission(options)) !== "granted") throw new Error("폴더 권한이 필요합니다.");
+      if (!libraryDir) {
+        libStatus.textContent = "D:\\CLAUDE_WEB 폴더를 고르세요.";
+        const picked = await window.showDirectoryPicker({ id: "hyeon-library", mode: "readwrite" });
+        libraryDir = picked.name.toLowerCase() === "library" ? picked : await picked.getDirectoryHandle("library", { create: true });
+        await handleStore("readwrite", (store) => store.put(libraryDir, "library")).catch(() => {});
+      }
+      // 저장 폴더가 git 저장소 안에 있어도 올라가지 않게 합니다.
+      await writeFile(libraryDir, ".gitignore", "*\n");
+      return libraryDir;
+    }
+    async function writeFile(dir, name, data) {
+      const out = await (await dir.getFileHandle(name, { create: true })).createWritable();
+      await out.write(data);
+      await out.close();
+    }
+
+    // 폴더를 못 쓰는 브라우저에서는 같은 구조의 ZIP 으로 내려받습니다.
+    async function zipOf(files) {
+      const table = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+      const le = (size, value) => Array.from({ length: size }, (_, i) => (value >>> (8 * i)) & 255);
+      const parts = [], central = [];
+      let offset = 0;
+      for (const [path, blob] of files) {
+        const data = new Uint8Array(await blob.arrayBuffer()), name = new TextEncoder().encode(path);
+        let crc = 0xffffffff;
+        for (const byte of data) crc = table[(crc ^ byte) & 255] ^ (crc >>> 8);
+        const head = [...le(2, 20), ...le(2, 0x800), ...le(2, 0), ...le(4, 0x00210000), ...le(4, (crc ^ 0xffffffff) >>> 0), ...le(4, data.length), ...le(4, data.length), ...le(2, name.length), ...le(2, 0)];
+        const local = new Uint8Array([...le(4, 0x04034b50), ...head]);
+        central.push(new Uint8Array([...le(4, 0x02014b50), ...le(2, 20), ...head, ...le(2, 0), ...le(2, 0), ...le(2, 0), ...le(4, 0), ...le(4, offset)]), name);
+        parts.push(local, name, data);
+        offset += local.length + name.length + data.length;
+      }
+      const size = central.reduce((n, c) => n + c.length, 0);
+      const end = new Uint8Array([...le(4, 0x06054b50), ...le(4, 0), ...le(2, files.length), ...le(2, files.length), ...le(4, size), ...le(4, offset), ...le(2, 0)]);
+      return new Blob([...parts, ...central, end], { type: "application/zip" });
+    }
+
+    document.getElementById("libSaveBtn").addEventListener("click", () => {
+      libList.classList.add("hidden");
+      const kind = currentKind();
+      libStatus.textContent = kind ? "" : "저장할 형상이 없습니다.";
+      libForm.classList.toggle("hidden", !kind || !libForm.classList.contains("hidden"));
+      if (!kind) return;
+      libType.value = kind === "valve" ? "밸브" : TYPE_NAMES[kind] || "도형";
+      libVariant.value = kind === "valve" ? `버터플라이 ${valve.d}A` : "일반";
+      libName.value = sourceFile ? sourceFile.name.replace(/\.[^.]+$/, "") : "";
+      if (openedPath) [libType.value, libVariant.value, libName.value] = openedPath.split("/");
+      libSubmit.textContent = "저장하기";
+      overwriteAsk = "";
+    });
+
+    libForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const kind = currentKind();
+      if (!kind) return;
+      const parts = [libType, libVariant, libName].map((el) => safeName(el.value));
+      const path = parts.join("/");
+      libSubmit.disabled = true; // 저장이 끝나기 전에 다시 누르지 않게
+      try {
+        if (!canUseFolder) {
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(await zipOf((await filesOf(kind)).map(([name, blob]) => [`library/${path}/${name}`, blob])));
+          link.download = `${parts.join("_")}.zip`;
+          link.click();
+          libStatus.textContent = "ZIP 으로 내려받았습니다. D:\\CLAUDE_WEB 에 풀어 두세요.";
+        } else {
+          let dir = await library();
+          let exists = true;
+          try {
+            let look = dir;
+            for (const part of parts) look = await look.getDirectoryHandle(part);
+          } catch { exists = false; }
+          if (exists && path !== openedPath && overwriteAsk !== path) {
+            overwriteAsk = path;
+            libSubmit.textContent = "덮어쓰기";
+            libStatus.textContent = "같은 이름이 있습니다. 한 번 더 누르면 덮어씁니다.";
+            return;
+          }
+          libStatus.textContent = "저장 중…";
+          const files = await filesOf(kind);
+          for (const part of parts) dir = await dir.getDirectoryHandle(part, { create: true });
+          for (const [name, blob] of files) await writeFile(dir, name, blob);
+          libStatus.textContent = `저장했습니다: library/${path}`;
+        }
+        openedPath = path;
+        libForm.classList.add("hidden");
+      } catch (err) {
+        libStatus.textContent = err.name === "AbortError" ? "" : `저장하지 못했습니다: ${err.message}`;
+      } finally {
+        libSubmit.disabled = false;
+      }
+    });
+
+    async function openModel(data, drawing, path) {
+      const state = data?.state;
+      if (data?.format !== "hyeon-library" || !state) throw new Error("라이브러리 파일이 아닙니다.");
+      clearResult();
+      if (drawing) {
+        await drawSource(drawing);
+        if (pdfDoc && data.source?.page > 1) await showPage(data.source.page);
+      } else {
+        sourceFile = null;
+        pdfDoc = null;
+        updatePageBar();
+        preview.width = preview.height = 0;
+      }
+      items = (state.items || []).filter((it) => KINDS[it.kind]);
+      if (state.kind === "valve") {
+        valve = { ...valve, odA: 0, odB: 0, ...state.valve };
+        VALVE.forEach(([key], i) => {
+          const input = valveFields.children[i].querySelector("input");
+          input.value = valve[key];
+          input.style.borderColor = "";
+        });
+        valveAngle.value = state.angle || 0;
+        setValve(true);
+      } else if (state.kind === "hinge" || TYPE_NAMES[state.kind]) {
+        shapeSel.value = state.kind;
+        if (state.kind === "hinge") {
+          for (const [key, el] of Object.entries(hingeInputs)) el.value = state.hinge?.[key] ?? "";
+          overrides = state.overrides || {};
+        } else {
+          wInput.value = state.basic.width; dInput.value = state.basic.depth; hInput.value = state.basic.height;
+        }
+        buildMesh();
+      }
+      lastRead = data.dimensions?.read_by_ai || {};
+      select(null);
+      openedPath = path;
+      libMemo.value = data.memo || "";
+      libStatus.textContent = "";
+      libList.classList.add("hidden");
+    }
+
+    document.getElementById("libLoadBtn").addEventListener("click", async () => {
+      libForm.classList.add("hidden");
+      if (!canUseFolder) return libFile.click();
+      if (!libList.classList.contains("hidden")) return libList.classList.add("hidden");
+      try {
+        const root = await library();
+        libStatus.textContent = "";
+        const found = [];
+        const folders = async (dir) => { const list = []; for await (const [name, h] of dir.entries()) if (h.kind === "directory") list.push([name, h]); return list; };
+        for (const [type, a] of await folders(root)) for (const [variant, b] of await folders(a)) for (const [name, dir] of await folders(b)) {
+          found.push({ path: `${type}/${variant}/${name}`, dir });
+        }
+        found.sort((a, b) => a.path.localeCompare(b.path, "ko"));
+        libList.replaceChildren(...found.map(({ path, dir }) => {
+          const item = document.createElement("button");
+          item.type = "button";
+          item.className = "block w-full rounded-lg px-2 py-1 text-left hover:bg-black/5";
+          item.textContent = path.split("/").join(" › ");
+          item.addEventListener("click", async () => {
+            try {
+              const data = JSON.parse(await (await (await dir.getFileHandle("model.json")).getFile()).text());
+              let drawing = null;
+              if (data.source?.file) {
+                const file = await (await dir.getFileHandle(data.source.file)).getFile();
+                drawing = new File([file], data.source.original_name || file.name, { type: file.type });
+              }
+              await openModel(data, drawing, path);
+            } catch (err) { libStatus.textContent = `열지 못했습니다: ${err.message}`; }
+          });
+          return item;
+        }));
+        libList.classList.toggle("hidden", !found.length);
+        if (!found.length) libStatus.textContent = "저장된 항목이 없습니다.";
+      } catch (err) {
+        libStatus.textContent = err.name === "AbortError" ? "" : `열지 못했습니다: ${err.message}`;
+      }
+    });
+
+    libFile.addEventListener("change", async () => {
+      const files = [...libFile.files];
+      libFile.value = "";
+      try {
+        const json = files.find((f) => f.name.endsWith(".json"));
+        if (!json) throw new Error("model.json 을 골라 주세요. 도면도 함께 고를 수 있습니다.");
+        const data = JSON.parse(await json.text());
+        const other = files.find((f) => f !== json && f.name === data.source?.file);
+        await openModel(data, other ? new File([other], data.source.original_name || other.name, { type: other.type }) : null, "");
+      } catch (err) { libStatus.textContent = `열지 못했습니다: ${err.message}`; }
     });
 
     drawSolids();
