@@ -1,849 +1,298 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hyeon — 개인 자동화 워크스페이스</title>
-  <!-- Tailwind CSS -->
+  <title>Hyeon — 3D View</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Google Fonts: Inter & Noto Sans KR -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+KR:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['"Inter"', '"Noto Sans KR"', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
-            mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace']
-          },
-          colors: {
-            apple: {
-              bg: '#ffffff',
-              surface: '#f5f5f7',
-              text: '#1d1d1f',
-              muted: '#6e6e73',
-              blue: '#0071e3',
-              blueHover: '#0077ed',
-              border: '#d2d2d7'
-            }
-          }
-        }
-      }
-    };
-  </script>
-  <style>
-    /* 부드러운 스크롤 및 애플 특유의 선명한 텍스트 렌더링 */
-    html {
-      scroll-behavior: smooth;
-      -webkit-font-smoothing: antialiased;
-      -moz-osx-font-smoothing: grayscale;
-    }
-    body {
-      background-color: #ffffff;
-      color: #1d1d1f;
-    }
-    /* 상단 네비게이션 유리 효과 */
-    .glass-nav {
-      background-color: rgba(255, 255, 255, 0.82);
-      backdrop-filter: saturate(180%) blur(20px);
-      -webkit-backdrop-filter: saturate(180%) blur(20px);
-    }
-    /* 탭 전환 애니메이션 */
-    .fade-in {
-      animation: fadeInUp 0.35s cubic-bezier(0.16, 1, 0.3, 1);
-    }
-    @keyframes fadeInUp {
-      from { opacity: 0; transform: translateY(10px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-  </style>
 </head>
-<body class="font-sans antialiased selection:bg-blue-100 selection:text-blue-900">
-
-  <!-- 1. 상단 네비게이션 바 -->
-  <header class="glass-nav sticky top-0 z-50 border-b border-black/5">
-    <div class="mx-auto flex h-12 max-w-[1024px] items-center justify-between px-4 sm:px-6">
-      <!-- 왼쪽: 그림판으로 서툴게 쓴 듯한 "Hyeon" 로고 SVG -->
-      <button
-        id="logoBtn"
-        type="button"
-        title="홈으로 이동"
-        class="group flex items-center rounded-md p-1 transition-transform active:scale-95"
-      >
-        <svg
-          width="74"
-          height="26"
-          viewBox="0 0 110 38"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          class="transition-opacity group-hover:opacity-70"
-          aria-label="Hyeon"
-        >
-          <!-- H -->
-          <path d="M9 8 L10.5 29" stroke="#1d1d1f" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-          <path d="M23 6.5 L21.5 28" stroke="#1d1d1f" stroke-width="2.9" stroke-linecap="round"/>
-          <path d="M8.5 18.5 Q15.5 16.5 23.5 18" stroke="#1d1d1f" stroke-width="3.0" stroke-linecap="round"/>
-          <!-- y -->
-          <path d="M31.5 15 L36.5 24" stroke="#1d1d1f" stroke-width="2.7" stroke-linecap="round"/>
-          <path d="M43 13.5 C40 20 35 28 31 34" stroke="#1d1d1f" stroke-width="2.9" stroke-linecap="round"/>
-          <!-- e -->
-          <path d="M49 21 Q58 20.5 60 17 C61 13.5 52 12.5 49.5 18 C47.5 23 53 27.5 60.5 25" stroke="#1d1d1f" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-          <!-- o -->
-          <path d="M68 17.5 C64.5 21 67 27.5 73 26.5 C78.5 25.5 79 18 73.5 15.5 C70.5 14.5 67 16.5 68 19" stroke="#1d1d1f" stroke-width="2.8" stroke-linecap="round"/>
-          <!-- n -->
-          <path d="M85.5 15.5 L84.5 27" stroke="#1d1d1f" stroke-width="2.9" stroke-linecap="round"/>
-          <path d="M85 18.5 C88 13.5 96.5 13.5 97 20.5 L96.2 27.5" stroke="#1d1d1f" stroke-width="2.8" stroke-linecap="round"/>
-        </svg>
+<body class="min-h-screen bg-[#f5f5f7] text-[#1d1d1f]">
+  <header class="sticky top-0 z-20 border-b border-black/10 bg-white/90 backdrop-blur">
+    <div class="mx-auto flex max-w-6xl items-center justify-between px-5 py-3">
+      <button id="brandLogoBtn" type="button" class="text-lg font-semibold tracking-tight text-[#1d1d1f]">
+        Hyeon
       </button>
-
-      <!-- 가운데: 메뉴 3개 -->
-      <nav class="flex items-center gap-5 sm:gap-9" aria-label="주요 메뉴">
-        <button type="button" data-tab="view3d" class="nav-item relative py-1 text-[12px] font-medium tracking-tight text-apple-blue sm:text-[13px]">3D View</button>
+      <nav aria-label="주요 메뉴">
+        <button id="nav3dBtn" type="button" class="rounded-full bg-[#0071e3] px-4 py-1.5 text-xs font-medium text-white">
+          3D View
+        </button>
       </nav>
-
-      <!-- 오른쪽: 검색 아이콘 -->
-      <div class="flex items-center justify-end w-[74px]">
-        
-      </div>
     </div>
-
-    <!-- 토글형 빠른 검색 바 -->
-    
   </header>
 
-  <!-- 2. 상단 안내 리본 (애플 스타일 #f5f5f7) -->
-  <div class="bg-apple-surface border-b border-black/5 px-4 py-2.5 text-center">
-    <p class="text-[12px] text-apple-text sm:text-[13px]">
-      <span class="font-mono text-[11px] sm:text-[12px]">D:\CLAUDE</span> 로컬 브리지 연결 대기 중 · 개인 전용 워크스페이스.
-      <button id="statusLinkBtn" type="button" class="ml-1 font-medium text-apple-blue hover:underline">
-        상태 확인 &gt;
-      </button>
-    </p>
-  </div>
-
-  <!-- 3. 메인 히어로 섹션 -->
-  <main class="mx-auto max-w-[1024px] px-4 pb-20 pt-12 text-center sm:px-6 sm:pt-16">
-    <!-- 동적 타이틀 / 서브타이틀 -->
-    <div id="heroHeader" class="fade-in">
-      <h1 id="heroTitle" class="text-4xl font-semibold tracking-tight text-apple-text sm:text-6xl">
-        Hyeon Workspace
-      </h1>
-      <p id="heroSubtitle" class="mx-auto mt-3 max-w-xl text-lg font-normal text-apple-text/80 sm:mt-4 sm:text-2xl">
-        역대 가장 효율적인 개인 자동화 라인업.
-      </p>
-
-      <!-- 애플 스타일 알약 버튼 2개 -->
-      <div class="mt-6 flex flex-wrap items-center justify-center gap-3.5 sm:mt-7">
-        <button
-          id="primaryActionBtn"
-          type="button"
-          class="rounded-full bg-apple-blue px-6 py-2.5 text-[14px] font-medium text-white transition-colors hover:bg-apple-blueHover active:scale-95 sm:text-[15px]"
-        >
-          워크스페이스 열기
-        </button>
-        <button
-          id="secondaryActionBtn"
-          type="button"
-          class="rounded-full border border-apple-blue bg-white px-6 py-2.5 text-[14px] font-medium text-apple-blue transition-colors hover:bg-blue-50 active:scale-95 sm:text-[15px]"
-        >
-          설정 보기
-        </button>
-      </div>
-    </div>
-
-    <!-- 4. 히어로 하단: 인터랙티브 미니 콘솔 / 디바이스 쇼케이스 -->
-    <section class="mt-10 sm:mt-14">
-      <div class="mx-auto max-w-[860px] overflow-hidden rounded-[24px] border border-black/10 bg-apple-surface shadow-[0_24px_60px_-20px_rgba(0,0,0,0.12)]">
-        <!-- 창 상단 바 -->
-        <div class="flex items-center justify-between border-b border-black/5 bg-white/80 px-4 py-3 sm:px-6">
-          <div class="flex items-center gap-2">
-            <span class="h-3 w-3 rounded-full bg-[#ff5f57]"></span>
-            <span class="h-3 w-3 rounded-full bg-[#febc2e]"></span>
-            <span class="h-3 w-3 rounded-full bg-[#28c840]"></span>
-            <span id="consolePathLabel" class="ml-2 font-mono text-[11px] text-apple-muted sm:text-xs">
-              D:\CLAUDE\workspace
-            </span>
-          </div>
-          <span id="consoleBadge" class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 border border-emerald-200/70">
-            로컬 브리지 대기
-          </span>
-        </div>
-
-        <!-- 콘솔 본문 -->
-        <div class="p-4 text-left sm:p-6">
-          <!-- 상단 상태 카드 3개 -->
-          <div id="statusCards" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <!-- JS로 렌더링 -->
-          </div>
-
-          <!-- 로그 출력 영역 -->
-          <div class="mt-4 overflow-hidden rounded-2xl border border-black/5 bg-[#1d1d1f] p-4 text-white">
-            <div class="mb-2 flex items-center justify-between border-b border-white/10 pb-2">
-              <span class="font-mono text-[11px] text-zinc-400">실시간 실행 로그 (시뮬레이션)</span>
-              <button id="clearLogBtn" type="button" class="text-[11px] text-zinc-400 hover:text-white">지우기</button>
-            </div>
-            <div id="consoleLog" class="h-44 space-y-1.5 overflow-y-auto font-mono text-[12px] leading-relaxed text-zinc-200">
-              <!-- JS로 로그 추가 -->
-            </div>
-          </div>
-
-          <!-- 프롬프트 입력 바 -->
-          <form id="promptForm" class="mt-4 flex flex-col gap-2 sm:flex-row">
-            <input
-              id="promptInput"
-              type="text"
-              placeholder="클로드 코드에 보낼 작업을 입력하세요..."
-              class="w-full flex-1 rounded-full border border-apple-border bg-white px-5 py-2.5 text-[13px] text-apple-text placeholder:text-apple-muted focus:border-apple-blue focus:outline-none sm:text-[14px]"
-            />
-            <button
-              type="submit"
-              class="rounded-full bg-apple-blue px-6 py-2.5 text-[13px] font-medium text-white transition-colors hover:bg-apple-blueHover active:scale-95 sm:text-[14px]"
-            >
-              실행
-            </button>
-          </form>
-        </div>
-      </div>
-    </section>
-  <section id="cadWorkspace" class="mt-4 grid grid-cols-1 gap-4 text-left lg:grid-cols-12">
-  <div class="overflow-hidden rounded-2xl border border-black/10 bg-[#14171c] text-white lg:col-span-7">
-    <div class="flex items-center justify-between border-b border-white/10 px-4 py-2.5 text-xs">
-      <span class="font-mono text-zinc-300">Viewport · Drag Orbit / Wheel Zoom</span>
-      <div class="flex gap-2">
-        <input id="cadBgColor" type="color" value="#14171c" title="Viewport 배경 색상" class="h-6 w-8 cursor-pointer rounded border border-white/20 bg-transparent p-0" />`n        <button id="cadWireBtn" type="button" class="rounded bg-white/10 px-2.5 py-1 hover:bg-white/20">와이어</button>
-        <button id="cadResetBtn" type="button" class="rounded bg-white/10 px-2.5 py-1 hover:bg-white/20">리셋</button>
-      </div>
-    </div>
-    <div id="cadCanvasHost" class="h-[440px] w-full"></div>
-  </div>
-  <aside class="space-y-3 rounded-2xl border border-black/10 bg-apple-surface p-4 lg:col-span-5">
-    <div class="flex items-center justify-between">
-      <h2 class="text-sm font-semibold text-apple-text">2D 도면 불러오기</h2>
-      <label class="cursor-pointer rounded-full bg-apple-blue px-3.5 py-1.5 text-xs font-medium text-white hover:bg-apple-blueHover">
-        파일 선택
-        <input id="cadFileInput" type="file" accept=".png,.jpg,.jpeg,.webp,.pdf" class="hidden" />
-      </label>
-    </div>
-    <div class="overflow-hidden rounded-xl border border-black/10 bg-white p-2">
-      <canvas id="cadPreviewCanvas" class="max-h-44 w-full object-contain"></canvas>
-    </div>
-        <div class="rounded-xl border border-black/10 bg-white p-2.5 space-y-2 text-xs">
-      <div class="flex items-center justify-between gap-2">
-        <span class="font-semibold text-apple-text">Gemini API 연결</span>
-        <select id="geminiModel" class="rounded-lg border border-apple-border bg-apple-surface px-2 py-1 font-mono text-[11px]">
-          <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-          <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-          <option value="gemini-2.0-flash">gemini-2.0-flash</option>
-        </select>
-      </div>
-      <div class="flex gap-1.5">
-        <input id="geminiApiKey" type="password" placeholder="AI Studio API Key (브라우저 로컬 저장)" class="flex-1 rounded-lg border border-apple-border bg-apple-surface px-2.5 py-1.5 font-mono text-[11px]" />
-        <button id="geminiAnalyzeBtn" type="button" class="rounded-lg bg-apple-blue px-3 py-1.5 font-medium text-white hover:bg-apple-blueHover whitespace-nowrap">도면 해석</button>
-      </div>
-      <div id="geminiStatus" class="text-[11px] text-apple-muted">키 미입력 시 로컬 비율 추정으로 동작</div>
-    </div>
-    <div class="grid grid-cols-3 gap-2 text-xs">
-      <label class="space-y-1">
-        <span class="text-apple-muted">폭/외경</span>
-        <input id="cadW" type="number" value="80" min="10" max="400" class="w-full rounded-lg border border-apple-border bg-white px-2 py-1.5 font-mono" />
-      </label>
-      <label class="space-y-1">
-        <span class="text-apple-muted">깊이/내경</span>
-        <input id="cadD" type="number" value="44" min="4" max="300" class="w-full rounded-lg border border-apple-border bg-white px-2 py-1.5 font-mono" />
-      </label>
-      <label class="space-y-1">
-        <span class="text-apple-muted">높이/두께</span>
-        <input id="cadH" type="number" value="24" min="4" max="300" class="w-full rounded-lg border border-apple-border bg-white px-2 py-1.5 font-mono" />
-      </label>
-    </div>
-    <div class="flex gap-2">
-      <select id="cadShape" class="rounded-lg border border-apple-border bg-white px-2.5 py-1.5 text-xs">
-        <option value="extrude_hole">관통홀 블록</option>
-        <option value="flange">원형 플랜지</option>
-        <option value="bracket">L-브래킷</option>
-      </select>
-      <button id="cadBuildBtn" type="button" class="flex-1 rounded-lg bg-apple-text px-3 py-1.5 text-xs font-medium text-white">3D 반영</button>
-    </div>
-    </aside>
-</section>
-  </main>
-
-  <!-- 푸터 -->
-  <footer class="border-t border-black/5 bg-apple-surface py-6 text-center text-[12px] text-apple-muted">
-    <p>Hyeon 3D View · Browser Three.js / PDF.js + Gemini API</p>
-  </footer>
-
-  <!-- 상태 확인 모달 -->
-  <div id="statusModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/30 p-4 backdrop-blur-xs">
-    <div class="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-black/5">
-      <div class="flex items-center justify-between">
-        <h2 class="text-lg font-semibold text-apple-text">로컬 브리지 상태</h2>
-        <button id="closeModalBtn" type="button" class="rounded-full p-1 text-apple-muted hover:bg-apple-surface hover:text-apple-text">✕</button>
-      </div>
-      <div class="mt-4 space-y-2.5 text-[13px]">
-        <div class="flex items-center justify-between rounded-xl bg-apple-surface px-3.5 py-2.5">
-          <span class="text-apple-muted">작업 루트 경로</span>
-          <span class="font-mono font-medium text-apple-text">D:\CLAUDE</span>
-        </div>
-        <div class="flex items-center justify-between rounded-xl bg-apple-surface px-3.5 py-2.5">
-          <span class="text-apple-muted">Claude API 키</span>
-          <span class="font-medium text-emerald-700">미사용 (구독 CLI 연동)</span>
-        </div>
-        <div class="flex items-center justify-between rounded-xl bg-apple-surface px-3.5 py-2.5">
-          <span class="text-apple-muted">접근 권한</span>
-          <span class="font-medium text-apple-text">본인 전용 (로컬 시안 모드)</span>
-        </div>
-      </div>
-      <div class="mt-5 flex justify-end">
-        <button id="confirmModalBtn" type="button" class="rounded-full bg-apple-blue px-5 py-2 text-[13px] font-medium text-white hover:bg-apple-blueHover">
-          확인
-        </button>
-      </div>
-    </div>
-  </div>
-
-  <script>
-    // 각 탭별 워크스페이스 데이터
-    const WORKSPACES = {
-      home: {
-        title: 'Hyeon Workspace',
-        subtitle: '역대 가장 효율적인 개인 자동화 라인업.',
-        primaryBtn: '워크스페이스 열기',
-        secondaryBtn: '설정 보기',
-        path: 'D:\\CLAUDE\\workspace',
-        badge: '로컬 브리지 대기',
-        placeholder: '예: KUTEI_HULL_MODEL 최신 익스포트 상태 확인해줘',
-        cards: [
-          { label: 'Youtube', value: 'shorts_bot', sub: '쇼츠 자동 생성 파이프라인' },
-          { label: 'SmartStore', value: 'auto_sourcing', sub: '상품 소싱 · 엑셀 등록' }
-        ],
-        initialLogs: [
-          '[SYSTEM] Hyeon Workspace UI 초기화 완료',
-          '[BRIDGE] D:\\CLAUDE 로컬 연결 대기 중 (시뮬레이션 모드)',
-          '[INFO] 상단 메뉴에서 Youtube / SmartStore를 선택하세요.'
-        ],
-        mockReply: (q) => `[CLAUDE] 요청 수신: "${q}" → 로컬 브리지 연결 시 D:\\CLAUDE 환경에서 실행됩니다.`
-      },
-youtube: {
-        title: 'Youtube',
-        subtitle: 'shorts_bot 기반 쇼츠 기획 · 합성 · 렌더링 자동화.',
-        primaryBtn: '쇼츠 생성',
-        secondaryBtn: '렌더 로그',
-        path: 'D:\\CLAUDE\\shorts_bot',
-        badge: '파이프라인 대기',
-        placeholder: '예: 오늘 올라갈 쇼츠 주제 3개 뽑고 make_short_natural.py 돌려줘',
-        cards: [
-          { label: '스크립트', value: 'make_short_natural.py', sub: '자연어 대본 + TTS 연동' },
-          { label: '렌더 상태', value: '유휴', sub: 'FFmpeg 파이프라인 준비' },
-          { label: '예약 큐', value: '0건', sub: '대기 중인 영상 없음' }
-        ],
-        initialLogs: [
-          '[YOUTUBE] shorts_bot 디렉터리 연결됨',
-          '[CHECK] make_short_natural.py 모듈 로드 완료',
-          '[READY] 주제를 입력하면 쇼츠 제작 시뮬레이션을 시작합니다.'
-        ],
-        mockReply: (q) => `[YOUTUBE-BOT] 주제 "${q}" → 대본 초안 및 렌더링 큐 등록(시뮬레이션) 완료.`
-      },
-      smartstore: {
-        title: 'SmartStore',
-        subtitle: 'auto_sourcing.py · export_smartstore_xlsx.py 소싱 및 등록 자동화.',
-        primaryBtn: '소싱 시작',
-        secondaryBtn: '엑셀 미리보기',
-        path: 'D:\\CLAUDE\\smartstore',
-        badge: '소싱 엔진 대기',
-        placeholder: '예: 키워드 소싱 실행 후 export_smartstore_xlsx.py로 파일 만들어줘',
-        cards: [
-          { label: '소싱 엔진', value: 'auto_sourcing.py', sub: '키워드 · 마진 필터링' },
-          { label: '등록 변환', value: 'export_smartstore_xlsx.py', sub: '네이버 일괄등록 양식' },
-          { label: '최근 내보내기', value: '오늘 0건', sub: '대기 중인 XLSX 없음' }
-        ],
-        initialLogs: [
-          '[STORE] auto_sourcing.py 준비 완료',
-          '[STORE] export_smartstore_xlsx.py 템플릿 검증 통과',
-          '[READY] 소싱할 키워드나 명령을 입력하세요.'
-        ],
-        mockReply: (q) => `[STORE-BOT] "${q}" → 상품 필터링 및 네이버 등록용 XLSX 생성 시뮬레이션 완료.`
-      }
-    };
-
-    let currentTab = 'home';
-
-    // DOM 참조
-    const heroHeader = document.getElementById('heroHeader');
-    const heroTitle = document.getElementById('heroTitle');
-    const heroSubtitle = document.getElementById('heroSubtitle');
-    const primaryActionBtn = document.getElementById('primaryActionBtn');
-    const secondaryActionBtn = document.getElementById('secondaryActionBtn');
-    const consolePathLabel = document.getElementById('consolePathLabel');
-    const consoleBadge = document.getElementById('consoleBadge');
-    const statusCards = document.getElementById('statusCards');
-    const consoleLog = document.getElementById('consoleLog');
-    const promptInput = document.getElementById('promptInput');
-    const promptForm = document.getElementById('promptForm');
-    const navButtons = document.querySelectorAll('.nav-item');
-    const logoBtn = document.getElementById('logoBtn');
-    const clearLogBtn = document.getElementById('clearLogBtn');
-        const statusLinkBtn = document.getElementById('statusLinkBtn');
-    const statusModal = document.getElementById('statusModal');
-    const closeModalBtn = document.getElementById('closeModalBtn');
-    const confirmModalBtn = document.getElementById('confirmModalBtn');
-
-    // 로그 한 줄 추가
-    function appendLog(text) {
-      const now = new Date();
-      const ts = now.toTimeString().slice(0, 8);
-      const line = document.createElement('div');
-      line.textContent = `[${ts}] ${text}`;
-      consoleLog.appendChild(line);
-      consoleLog.scrollTop = consoleLog.scrollHeight;
-    }
-
-    // 탭 전환 렌더링
-    function renderTab(tabKey) {
-      currentTab = tabKey;
-      const data = WORKSPACES[tabKey] || WORKSPACES.home;
-
-      // 상단 메뉴 활성 표시
-      navButtons.forEach((btn) => {
-        const isActive = btn.dataset.tab === tabKey;
-        btn.classList.toggle('text-apple-blue', isActive);
-        btn.classList.toggle('font-semibold', isActive);
-        btn.classList.toggle('text-apple-text/80', !isActive);
-      });
-
-      // 히어로 애니메이션 리셋
-      heroHeader.classList.remove('fade-in');
-      void heroHeader.offsetWidth;
-      heroHeader.classList.add('fade-in');
-
-      heroTitle.textContent = data.title;
-      heroSubtitle.textContent = data.subtitle;
-      primaryActionBtn.textContent = data.primaryBtn;
-      secondaryActionBtn.textContent = data.secondaryBtn;
-      consolePathLabel.textContent = data.path;
-      consoleBadge.textContent = data.badge;
-      promptInput.placeholder = data.placeholder;
-
-      // 상태 카드 렌더링
-      statusCards.innerHTML = data.cards.map((c) => `
-        <div class="rounded-2xl border border-black/5 bg-white p-3.5 shadow-[0_2px_8px_rgba(0,0,0,0.03)]">
-          <div class="text-[11px] font-medium text-apple-muted">${c.label}</div>
-          <div class="mt-1 font-mono text-[13px] font-semibold text-apple-text truncate">${c.value}</div>
-          <div class="mt-0.5 text-[11px] text-apple-muted">${c.sub}</div>
-        </div>
-      `).join('');
-
-      // 초기 로그 출력
-      consoleLog.innerHTML = '';
-      data.initialLogs.forEach((msg) => appendLog(msg));
-    }
-
-    // 이벤트 연결
-    logoBtn.addEventListener('click', () => renderTab('home'));
-    navButtons.forEach((btn) => {
-      btn.addEventListener('click', () => renderTab(btn.dataset.tab));
-    });
-
-    primaryActionBtn.addEventListener('click', () => {
-      promptInput.focus();
-      appendLog(`[ACTION] "${primaryActionBtn.textContent}" 클릭됨 — 아래 입력창에서 명령을 실행하세요.`);
-    });
-
-    secondaryActionBtn.addEventListener('click', () => {
-      statusModal.classList.remove('hidden');
-      statusModal.classList.add('flex');
-    });
-
-    clearLogBtn.addEventListener('click', () => {
-      consoleLog.innerHTML = '';
-      appendLog('[SYSTEM] 로그 화면을 비웠습니다.');
-    });
-
-    promptForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const val = promptInput.value.trim();
-      if (!val) return;
-      appendLog(`> ${val}`);
-      const data = WORKSPACES[currentTab] || WORKSPACES.home;
-      setTimeout(() => {
-        appendLog(data.mockReply(val));
-      }, 300);
-      promptInput.value = '';
-    });
-// 모달 열기/닫기
-    const closeModal = () => {
-      statusModal.classList.add('hidden');
-      statusModal.classList.remove('flex');
-    };
-    statusLinkBtn.addEventListener('click', () => {
-      statusModal.classList.remove('hidden');
-      statusModal.classList.add('flex');
-    });
-    closeModalBtn.addEventListener('click', closeModal);
-    confirmModalBtn.addEventListener('click', closeModal);
-    statusModal.addEventListener('click', (e) => {
-      if (e.target === statusModal) closeModal();
-    });
-
-    // 최초 진입 렌더링
-    renderTab('home');
-  </script>
-
-
-<div id="hyeonAuthGate" style="position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;background:#0b0b0d;color:#f3f4f6;font-family:system-ui,-apple-system,sans-serif;">
-  <form id="hyeonLoginForm" action="javascript:void(0);" method="post" autocomplete="off" style="width:100%;max-width:340px;padding:28px;border-radius:14px;background:#141418;border:1px solid #27272f;display:flex;flex-direction:column;gap:12px;">
-    <div style="font-size:18px;font-weight:700;">Hyeon Workspace 로그인</div>
-    <input id="hyeonBridgeUrl" type="hidden" value="http://127.0.0.1:8765">
-    <input id="hyeonUser" type="text" placeholder="아이디 (최소 4자 이상)" autocomplete="off" required style="padding:10px 12px;border-radius:8px;border:1px solid #32323d;background:#0b0b0d;color:#fff;">
-    <input id="hyeonPass" type="password" placeholder="비밀번호 (최소 4자 이상)" autocomplete="new-password" required style="padding:10px 12px;border-radius:8px;border:1px solid #32323d;background:#0b0b0d;color:#fff;">
-    <button id="hyeonLoginBtn" type="button" style="padding:11px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-weight:600;cursor:pointer;">로그인</button>
-    <div id="hyeonAuthMsg" style="min-height:18px;font-size:12px;color:#f87171;"></div>
-  </form>
-</div>
-<script>
-(function () {
-  const gate = document.getElementById("hyeonAuthGate");
-  const form = document.getElementById("hyeonLoginForm");
-  const btn = document.getElementById("hyeonLoginBtn");
-  const msg = document.getElementById("hyeonAuthMsg");
-  const userInput = document.getElementById("hyeonUser");
-  const passInput = document.getElementById("hyeonPass");
-  if (!gate || !form || !btn) return;
-
-  gate.style.setProperty("display", "flex", "important");
-
-  function submitAuth(e) {
-    if (e) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-    const u = (userInput ? userInput.value : "").trim();
-    const p = passInput ? passInput.value : "";
-    if (u === "1" && p === "1") {
-      if (msg) msg.textContent = "";
-      gate.style.setProperty("display", "none", "important");
-    } else if (u.length < 4 || p.length < 4) {
-      if (msg) msg.textContent = "아이디와 비밀번호는 최소 4자 이상 입력하세요.";
-    } else {
-      if (msg) msg.textContent = "아이디 또는 비밀번호가 일치하지 않습니다.";
-    }
-    return false;
-  }
-
-  form.addEventListener("submit", submitAuth, true);
-  btn.addEventListener("click", submitAuth, true);
-  [userInput, passInput].forEach((el) => {
-    if (!el) return;
-    el.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") submitAuth(e);
-    }, true);
-  });
-})();
-</script>
-<script>
-(function () {
-  const BRIDGE_URL = "http://127.0.0.1:8765";
-  const BRIDGE_TOKEN = "hyeon-local-secret-2026";
-  let activeProfile = "aveva";
-
-  document.querySelectorAll("header a, header button, nav a, nav button").forEach((el) => {
-    const t = (el.textContent || "").toLowerCase();
-        if (t.includes("youtube")) el.addEventListener("click", () => (activeProfile = "youtube"));
-    if (t.includes("smartstore") || t.includes("smartstore")) el.addEventListener("click", () => (activeProfile = "smartstore"));
-  });
-
-  const form = document.getElementById("promptForm");
-  const runBtn = Array.from(document.querySelectorAll("button")).find((b) => (b.textContent || "").trim() === "실행");
-  const input = (form && form.querySelector("input, textarea")) || document.querySelector('input[type="text"]:not(#hyeonUser), textarea');
-  const logBox =
-    document.getElementById("logOutput") ||
-    document.querySelector("[data-log]") ||
-    Array.from(document.querySelectorAll("pre, code")).pop() ||
-    Array.from(document.querySelectorAll("div")).find((el) => (el.textContent || "").includes("실시간 실행 로그") && el.children.length <= 2);
-
-  function appendLog(line) {
-    if (!logBox) return;
-    const pre = logBox.tagName === "PRE" || logBox.tagName === "CODE" ? logBox : logBox.querySelector("pre, code") || logBox;
-    pre.textContent = (pre.textContent ? pre.textContent + "\n" : "") + line;
-    pre.scrollTop = pre.scrollHeight;
-  }
-
-  async function triggerRun(e) {
-    if (e) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-    }
-    const prompt = (input ? input.value : "").trim();
-    if (!prompt) {
-      appendLog("[BRIDGE] 프롬프트를 입력하세요.");
-      return;
-    }
-    appendLog(`[BRIDGE] ${activeProfile} -> ${BRIDGE_URL}/run 요청 중...`);
-    try {
-      const res = await fetch(`${BRIDGE_URL}/run`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Bridge-Token": BRIDGE_TOKEN
-        },
-        body: JSON.stringify({ prompt, profile: activeProfile })
-      });
-      const text = await res.text();
-      let data = null;
-      try { data = JSON.parse(text); } catch (_) {}
-      if (!res.ok) {
-        appendLog(`[HTTP ${res.status}] ${data?.error || text}`);
-        return;
-      }
-      appendLog(data?.stdout || data?.stderr || text || "(빈 응답)");
-    } catch (err) {
-      appendLog(`[ERROR] 브리지 연결 실패: ${err.message}`);
-    }
-  }
-
-  if (form) form.addEventListener("submit", triggerRun, true);
-  if (runBtn) runBtn.addEventListener("click", triggerRun, true);
-})();
-</script>
-<script type="module">
-import * as THREE from "https://esm.sh/three@0.170.0";
-import { OrbitControls } from "https://esm.sh/three@0.170.0/examples/jsm/controls/OrbitControls.js";
-import * as pdfjsLib from "https://esm.sh/pdfjs-dist@4.8.69/build/pdf.min.mjs";
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = "https://esm.sh/pdfjs-dist@4.8.69/build/pdf.worker.min.mjs";
-
-const host = document.getElementById("cadCanvasHost");
-const section = document.getElementById("cadWorkspace");
-const preview = document.getElementById("cadPreviewCanvas");
-const fileInput = document.getElementById("cadFileInput");
-const shapeSel = document.getElementById("cadShape");
-const wInput = document.getElementById("cadW");
-const dInput = document.getElementById("cadD");
-const hInput = document.getElementById("cadH");
-const jsonOut = document.getElementById("cadJsonOut");
-const wireBtn = document.getElementById("cadWireBtn");
-const resetBtn = document.getElementById("cadResetBtn");
-const buildBtn = document.getElementById("cadBuildBtn");
-
-if (host && section) {
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x14171c);
-  const camera = new THREE.PerspectiveCamera(42, Math.max(host.clientWidth, 1) / 440, 0.1, 2000);
-  camera.position.set(130, 110, 140);
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setSize(Math.max(host.clientWidth, 1), 440);
-  host.appendChild(renderer.domElement);
-
-  const controls = new OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = true;
-  scene.add(new THREE.AmbientLight(0xffffff, 0.85));
-  const dir = new THREE.DirectionalLight(0xffffff, 1.4);
-  dir.position.set(120, 180, 100);
-  scene.add(dir);
-  scene.add(new THREE.GridHelper(240, 24, 0x3b4252, 0x242933));
-
-  let meshGroup = new THREE.Group();
-  let wireframe = false;
-  scene.add(meshGroup);
-
-  function buildMesh() {
-    scene.remove(meshGroup);
-    meshGroup = new THREE.Group();
-    const w = Math.max(10, Number(wInput.value) || 80);
-    const d = Math.max(4, Number(dInput.value) || 44);
-    const h = Math.max(4, Number(hInput.value) || 24);
-    const mode = shapeSel.value;
-    const mat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.25, roughness: 0.45, wireframe });
-
-    if (mode === "flange") {
-      const outer = w * 0.5;
-      const inner = Math.min(outer * 0.55, d * 0.4);
-      const shape = new THREE.Shape();
-      shape.absarc(0, 0, outer, 0, Math.PI * 2, false);
-      const hole = new THREE.Path();
-      hole.absarc(0, 0, inner, 0, Math.PI * 2, true);
-      shape.holes.push(hole);
-      const geo = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false, curveSegments: 36 });
-      geo.rotateX(-Math.PI / 2);
-      meshGroup.add(new THREE.Mesh(geo, mat));
-    } else if (mode === "bracket") {
-      const s = new THREE.Shape();
-      s.moveTo(0, 0);
-      s.lineTo(w, 0);
-      s.lineTo(w, h);
-      s.lineTo(h, h);
-      s.lineTo(h, d + h);
-      s.lineTo(0, d + h);
-      s.closePath();
-      const geo = new THREE.ExtrudeGeometry(s, { depth: Math.max(10, h * 1.2), bevelEnabled: false });
-      meshGroup.add(new THREE.Mesh(geo, mat));
-    } else {
-      const hw = w * 0.5, hh = h * 0.5;
-      const s = new THREE.Shape();
-      s.moveTo(-hw, -hh); s.lineTo(hw, -hh); s.lineTo(hw, hh); s.lineTo(-hw, hh); s.closePath();
-      const hole = new THREE.Path();
-      const r = Math.min(hw, hh, d * 0.35);
-      hole.absarc(0, 0, Math.max(2, r), 0, Math.PI * 2, true);
-      s.holes.push(hole);
-      const geo = new THREE.ExtrudeGeometry(s, { depth: d, bevelEnabled: false });
-      meshGroup.add(new THREE.Mesh(geo, mat));
-    }
-
-    const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(w, h, d));
-    meshGroup.add(new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x94a3b8 })));
-    scene.add(meshGroup);
-    jsonOut.textContent = JSON.stringify({ shape: mode, width: w, depth: d, height: h }, null, 2);
-  }
-
-  function estimateFromCanvas() {
-    const ctx = preview.getContext("2d");
-    if (!ctx || !preview.width || !preview.height) return;
-    const { data } = ctx.getImageData(0, 0, preview.width, preview.height);
-    let dark = 0, total = data.length / 4;
-    for (let i = 0; i < data.length; i += 4) {
-      if ((data[i] + data[i + 1] + data[i + 2]) / 3 < 180) dark++;
-    }
-    const ratio = preview.width / Math.max(preview.height, 1);
-    const density = dark / Math.max(total, 1);
-    if (ratio > 1.35 && density < 0.12) shapeSel.value = "bracket";
-    else if (Math.abs(ratio - 1) < 0.25) shapeSel.value = "flange";
-    else shapeSel.value = "extrude_hole";
-    wInput.value = Math.round(Math.min(240, Math.max(40, ratio * 75)));
-    dInput.value = Math.round(Math.min(160, Math.max(20, density * 320 + 24)));
-    buildMesh();
-  }
-
-  async function drawSource(file) {
-    const ctx = preview.getContext("2d");
-    if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) {
-      const buf = await file.arrayBuffer();
-      const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
-      const page = await pdf.getPage(1);
-      const vp = page.getViewport({ scale: 1.0 });
-      preview.width = vp.width;
-      preview.height = vp.height;
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
-      estimateFromCanvas();
-      return;
-    }
-    const img = new Image();
-    img.onload = () => {
-      preview.width = img.naturalWidth || 400;
-      preview.height = img.naturalHeight || 300;
-      ctx.drawImage(img, 0, 0);
-      estimateFromCanvas();
-    };
-    img.src = URL.createObjectURL(file);
-  }
-
-  fileInput?.addEventListener("change", (e) => {
-    const f = e.target.files?.[0];
-    if (f) drawSource(f);
-  });
-  buildBtn?.addEventListener("click", buildMesh);
-  shapeSel?.addEventListener("change", buildMesh);
-  wireBtn?.addEventListener("click", () => { wireframe = !wireframe; buildMesh(); });
-  resetBtn?.addEventListener("click", () => { camera.position.set(130, 110, 140); controls.update(); });
-
-  const syncTab = () => {
-    const active = !document.getElementById("cadWorkspace")?.classList.contains("hidden");
-    section.classList.toggle("hidden", !active);
-    if (active) {
-      renderer.setSize(Math.max(host.clientWidth, 1), 440);
-      camera.aspect = Math.max(host.clientWidth, 1) / 440;
-      camera.updateProjectionMatrix();
-    }
-  };
-  document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => setTimeout(syncTab, 0)));
-  window.addEventListener("resize", syncTab);
-
-  buildMesh();
-  (function loop() {
-    requestAnimationFrame(loop);
-    controls.update();
-    renderer.render(scene, camera);
-  })();
-}
-</script>
-<!-- HYEON_3D_ONLY_START -->
-<script>
-(() => {
-  const cad = document.getElementById("cadWorkspace");
-  const main = document.querySelector("main");
-  if (!cad || !main) return;
-
-  let welcome = document.getElementById("welcomeBanner");
-  if (!welcome) {
-    welcome = document.createElement("section");
-    welcome.id = "welcomeBanner";
-    welcome.className = "mx-auto my-12 max-w-xl rounded-3xl border border-black/10 bg-apple-surface px-8 py-14 text-center shadow-sm";
-    welcome.innerHTML = `
-      <h1 class="text-3xl font-semibold tracking-tight text-apple-text">환영합니다.</h1>
-      <p class="mt-3 text-sm text-apple-muted">2D 도면(PDF·이미지)을 불러와 3D 형상으로 확인하세요.</p>
-      <button id="enter3dBtn" type="button" class="mt-6 rounded-full bg-apple-blue px-6 py-2.5 text-sm font-medium text-white hover:bg-apple-blueHover">
+  <main class="mx-auto max-w-6xl px-5 py-8">
+    <section id="welcomeBanner" class="mx-auto my-12 max-w-xl rounded-3xl border border-black/10 bg-white px-8 py-14 text-center shadow-sm">
+      <h1 class="text-3xl font-semibold tracking-tight">환영합니다.</h1>
+      <p class="mt-3 text-sm text-[#6e6e73]">2D 도면(이미지·PDF)을 불러와 3D 형상으로 확인하세요.</p>
+      <button id="enter3dBtn" type="button" class="mt-6 rounded-full bg-[#0071e3] px-6 py-2.5 text-sm font-medium text-white hover:bg-[#0062c4]">
         3D View 열기
       </button>
-    `;
-    main.prepend(welcome);
-  }
+    </section>
 
-  const showWelcome = () => {
-    Array.from(main.children).forEach((el) => {
-      if (el.tagName === "SCRIPT") return;
-      el.classList.toggle("hidden", el !== welcome);
+    <section id="cadWorkspace" class="hidden grid-cols-1 gap-4 lg:grid-cols-12">
+      <div class="overflow-hidden rounded-2xl border border-black/10 bg-[#14171c] text-white lg:col-span-7">
+        <div class="flex items-center justify-between border-b border-white/10 px-4 py-2.5 text-xs">
+          <span class="font-mono text-zinc-300">Viewport · Drag Orbit / Wheel Zoom</span>
+          <div class="flex items-center gap-2">
+            <input id="cadBgColor" type="color" value="#14171c" title="Viewport 배경 색상" class="h-6 w-8 cursor-pointer rounded border border-white/20 bg-transparent p-0" />
+            <button id="cadWireBtn" type="button" class="rounded bg-white/10 px-2.5 py-1 hover:bg-white/20">와이어</button>
+            <button id="cadResetBtn" type="button" class="rounded bg-white/10 px-2.5 py-1 hover:bg-white/20">리셋</button>
+          </div>
+        </div>
+        <div id="cadCanvasHost" class="h-[460px] w-full"></div>
+      </div>
+
+      <aside class="space-y-3 rounded-2xl border border-black/10 bg-white p-4 lg:col-span-5">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold">2D 도면 불러오기</h2>
+          <label class="cursor-pointer rounded-full bg-[#0071e3] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#0062c4]">
+            파일 선택
+            <input id="cadFileInput" type="file" accept=".png,.jpg,.jpeg,.webp,.pdf" class="hidden" />
+          </label>
+        </div>
+
+        <div class="overflow-hidden rounded-xl border border-black/10 bg-[#fafafa] p-2">
+          <canvas id="cadPreviewCanvas" class="max-h-44 w-full object-contain"></canvas>
+        </div>
+
+        <div class="space-y-2 rounded-xl border border-black/10 bg-[#fafafa] p-3 text-xs">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold">Gemini API 연결</span>
+            <select id="geminiModel" class="rounded-lg border border-black/15 bg-white px-2 py-1 font-mono text-[11px]">
+              <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+              <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+              <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+            </select>
+          </div>
+          <div class="flex gap-1.5">
+            <input id="geminiApiKey" type="password" placeholder="AI Studio API Key (브라우저 저장)" class="flex-1 rounded-lg border border-black/15 bg-white px-2.5 py-1.5 font-mono text-[11px]" />
+            <button id="geminiAnalyzeBtn" type="button" class="rounded-lg bg-[#0071e3] px-3 py-1.5 font-medium text-white hover:bg-[#0062c4]">도면 해석</button>
+          </div>
+          <div id="geminiStatus" class="text-[11px] text-[#6e6e73]">키 미입력 시 수동 치수/로컬 추정 사용</div>
+        </div>
+
+        <div class="grid grid-cols-3 gap-2 text-xs">
+          <label class="space-y-1">
+            <span class="text-[#6e6e73]">폭/외경</span>
+            <input id="cadW" type="number" value="80" min="10" max="400" class="w-full rounded-lg border border-black/15 bg-white px-2 py-1.5 font-mono" />
+          </label>
+          <label class="space-y-1">
+            <span class="text-[#6e6e73]">깊이/내경</span>
+            <input id="cadD" type="number" value="44" min="4" max="300" class="w-full rounded-lg border border-black/15 bg-white px-2 py-1.5 font-mono" />
+          </label>
+          <label class="space-y-1">
+            <span class="text-[#6e6e73]">높이/두께</span>
+            <input id="cadH" type="number" value="24" min="4" max="300" class="w-full rounded-lg border border-black/15 bg-white px-2 py-1.5 font-mono" />
+          </label>
+        </div>
+
+        <div class="flex gap-2">
+          <select id="cadShape" class="rounded-lg border border-black/15 bg-white px-2.5 py-1.5 text-xs">
+            <option value="extrude_hole">관통홀 블록</option>
+            <option value="flange">원형 플랜지</option>
+            <option value="bracket">L-브래킷</option>
+          </select>
+          <button id="cadBuildBtn" type="button" class="flex-1 rounded-lg bg-[#1d1d1f] px-3 py-1.5 text-xs font-medium text-white">3D 반영</button>
+        </div>
+      </aside>
+    </section>
+  </main>
+
+  <script type="module">
+    import * as THREE from "https://esm.sh/three@0.170.0";
+    import { OrbitControls } from "https://esm.sh/three@0.170.0/examples/jsm/controls/OrbitControls.js";
+    import * as pdfjsLib from "https://esm.sh/pdfjs-dist@4.8.69/build/pdf.min.mjs";
+
+    pdfjsLib.GlobalWorkerOptions.workerSrc = "https://esm.sh/pdfjs-dist@4.8.69/build/pdf.worker.min.mjs";
+
+    const welcomeEl = document.getElementById("welcomeBanner");
+    const cadEl = document.getElementById("cadWorkspace");
+    const host = document.getElementById("cadCanvasHost");
+    const preview = document.getElementById("cadPreviewCanvas");
+    const fileInput = document.getElementById("cadFileInput");
+    const bgInput = document.getElementById("cadBgColor");
+    const wireBtn = document.getElementById("cadWireBtn");
+    const resetBtn = document.getElementById("cadResetBtn");
+    const shapeSel = document.getElementById("cadShape");
+    const wInput = document.getElementById("cadW");
+    const dInput = document.getElementById("cadD");
+    const hInput = document.getElementById("cadH");
+    const buildBtn = document.getElementById("cadBuildBtn");
+    const apiKeyInput = document.getElementById("geminiApiKey");
+    const modelSelect = document.getElementById("geminiModel");
+    const analyzeBtn = document.getElementById("geminiAnalyzeBtn");
+    const statusEl = document.getElementById("geminiStatus");
+
+    const scene = new THREE.Scene();
+    const initialBg = localStorage.getItem("hyeon_viewport_bg") || "#14171c";
+    bgInput.value = initialBg;
+    scene.background = new THREE.Color(initialBg);
+
+    const camera = new THREE.PerspectiveCamera(42, Math.max(host.clientWidth, 1) / 460, 0.1, 2000);
+    camera.position.set(130, 110, 140);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(Math.max(host.clientWidth, 1), 460);
+    host.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+    const dir = new THREE.DirectionalLight(0xffffff, 1.4);
+    dir.position.set(120, 180, 100);
+    scene.add(dir);
+    scene.add(new THREE.GridHelper(240, 24, 0x3b4252, 0x242933));
+
+    let meshGroup = new THREE.Group();
+    let wireframe = false;
+    scene.add(meshGroup);
+
+    function buildMesh() {
+      scene.remove(meshGroup);
+      meshGroup = new THREE.Group();
+      const w = Math.max(10, Number(wInput.value) || 80);
+      const d = Math.max(4, Number(dInput.value) || 44);
+      const h = Math.max(4, Number(hInput.value) || 24);
+      const mode = shapeSel.value;
+      const mat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.25, roughness: 0.45, wireframe });
+
+      if (mode === "flange") {
+        const outer = w * 0.5;
+        const inner = Math.min(outer * 0.55, d * 0.4);
+        const s = new THREE.Shape();
+        s.absarc(0, 0, outer, 0, Math.PI * 2, false);
+        const hole = new THREE.Path();
+        hole.absarc(0, 0, inner, 0, Math.PI * 2, true);
+        s.holes.push(hole);
+        const geo = new THREE.ExtrudeGeometry(s, { depth: h, bevelEnabled: false, curveSegments: 36 });
+        geo.rotateX(-Math.PI / 2);
+        meshGroup.add(new THREE.Mesh(geo, mat));
+      } else if (mode === "bracket") {
+        const s = new THREE.Shape();
+        s.moveTo(0, 0); s.lineTo(w, 0); s.lineTo(w, h); s.lineTo(h, h); s.lineTo(h, d + h); s.lineTo(0, d + h); s.closePath();
+        meshGroup.add(new THREE.Mesh(new THREE.ExtrudeGeometry(s, { depth: Math.max(10, h * 1.2), bevelEnabled: false }), mat));
+      } else {
+        const hw = w * 0.5, hh = h * 0.5;
+        const s = new THREE.Shape();
+        s.moveTo(-hw, -hh); s.lineTo(hw, -hh); s.lineTo(hw, hh); s.lineTo(-hw, hh); s.closePath();
+        const hole = new THREE.Path();
+        hole.absarc(0, 0, Math.max(2, Math.min(hw, hh, d * 0.35)), 0, Math.PI * 2, true);
+        s.holes.push(hole);
+        meshGroup.add(new THREE.Mesh(new THREE.ExtrudeGeometry(s, { depth: d, bevelEnabled: false }), mat));
+      }
+
+      meshGroup.add(new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(w, h, d)), new THREE.LineBasicMaterial({ color: 0x94a3b8 })));
+      scene.add(meshGroup);
+    }
+
+    function showWelcome() {
+      welcomeEl.classList.remove("hidden");
+      cadEl.classList.add("hidden");
+      cadEl.classList.remove("grid");
+    }
+
+    function show3DView() {
+      welcomeEl.classList.add("hidden");
+      cadEl.classList.remove("hidden");
+      cadEl.classList.add("grid");
+      const width = Math.max(host.clientWidth, 1);
+      renderer.setSize(width, 460);
+      camera.aspect = width / 460;
+      camera.updateProjectionMatrix();
+    }
+
+    document.getElementById("brandLogoBtn").addEventListener("click", showWelcome);
+    document.getElementById("enter3dBtn").addEventListener("click", show3DView);
+    document.getElementById("nav3dBtn").addEventListener("click", show3DView);
+
+    bgInput.addEventListener("input", () => {
+      localStorage.setItem("hyeon_viewport_bg", bgInput.value);
+      scene.background = new THREE.Color(bgInput.value);
     });
-    cad.classList.remove("grid");
-  };
+    wireBtn.addEventListener("click", () => { wireframe = !wireframe; buildMesh(); });
+    resetBtn.addEventListener("click", () => { camera.position.set(130, 110, 140); controls.update(); });
+    buildBtn.addEventListener("click", buildMesh);
+    shapeSel.addEventListener("change", buildMesh);
 
-  const show3DView = () => {
-    Array.from(main.children).forEach((el) => {
-      if (el.tagName === "SCRIPT") return;
-      el.classList.toggle("hidden", el !== cad);
+    async function drawSource(file) {
+      const ctx = preview.getContext("2d");
+      if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) {
+        const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+        const page = await pdf.getPage(1);
+        const vp = page.getViewport({ scale: 1.0 });
+        preview.width = vp.width;
+        preview.height = vp.height;
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        preview.width = img.naturalWidth || 400;
+        preview.height = img.naturalHeight || 300;
+        ctx.drawImage(img, 0, 0);
+      };
+      img.src = URL.createObjectURL(file);
+    }
+
+    fileInput.addEventListener("change", (e) => {
+      const f = e.target.files?.[0];
+      if (f) drawSource(f);
     });
-    cad.classList.remove("hidden");
-    cad.classList.add("grid");
-    window.dispatchEvent(new Event("resize"));
-  };
 
-  document.getElementById("enter3dBtn")?.addEventListener("click", show3DView);
-  document.querySelector('[data-tab="view3d"]')?.addEventListener("click", show3DView);
+    apiKeyInput.value = localStorage.getItem("hyeon_gemini_key") || "";
+    const savedModel = localStorage.getItem("hyeon_gemini_model");
+    if (savedModel) modelSelect.value = savedModel;
+    apiKeyInput.addEventListener("input", () => localStorage.setItem("hyeon_gemini_key", apiKeyInput.value.trim()));
+    modelSelect.addEventListener("change", () => localStorage.setItem("hyeon_gemini_model", modelSelect.value));
 
-  const header = document.querySelector("header");
-  if (header) {
-    header.addEventListener("click", (e) => {
-      const target = e.target.closest("a, button");
-      if (!target || target.dataset.tab) return;
-      e.preventDefault();
-      e.stopPropagation();
-      showWelcome();
-    }, true);
-  }
+    analyzeBtn.addEventListener("click", async () => {
+      const key = apiKeyInput.value.trim();
+      const model = modelSelect.value;
+      if (!key) return (statusEl.textContent = "API 키를 먼저 입력하세요.");
+      if (!preview.width || !preview.height) return (statusEl.textContent = "먼저 도면(이미지/PDF)을 불러오세요.");
+      statusEl.textContent = `${model} 해석 중...`;
+      try {
+        const base64 = preview.toDataURL("image/png").split(",")[1];
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [
+              { text: "Return ONLY JSON: {\"shape\":\"extrude_hole|flange|bracket\",\"width\":number,\"depth\":number,\"height\":number}" },
+              { inline_data: { mime_type: "image/png", data: base64 } }
+            ]}]
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
+        const text = (data?.candidates?.[0]?.content?.parts?.[0]?.text || "").replace(/```json|```/g, "").trim();
+        const parsed = JSON.parse(text);
+        if (["extrude_hole", "flange", "bracket"].includes(parsed.shape)) shapeSel.value = parsed.shape;
+        if (Number(parsed.width) > 0) wInput.value = Math.round(Number(parsed.width));
+        if (Number(parsed.depth) > 0) dInput.value = Math.round(Number(parsed.depth));
+        if (Number(parsed.height) > 0) hInput.value = Math.round(Number(parsed.height));
+        buildMesh();
+        statusEl.textContent = `${model} 반영 완료`;
+      } catch (err) {
+        statusEl.textContent = `오류: ${err.message}`;
+      }
+    });
 
-  const bgInput = document.getElementById("cadBgColor");
-  const host = document.getElementById("cadCanvasHost");
-  const applyBg = () => {
-    const hex = bgInput?.value || "#14171c";
-    localStorage.setItem("hyeon_viewport_bg", hex);
-    if (host) host.style.backgroundColor = hex;
-    window.dispatchEvent(new CustomEvent("hyeon:viewport-bg", { detail: { hex } }));
-  };
-  if (bgInput) {
-    const savedBg = localStorage.getItem("hyeon_viewport_bg");
-    if (savedBg) bgInput.value = savedBg;
-    bgInput.addEventListener("input", applyBg);
-    bgInput.addEventListener("change", applyBg);
-  }
+    window.addEventListener("resize", () => {
+      if (cadEl.classList.contains("hidden")) return;
+      const width = Math.max(host.clientWidth, 1);
+      renderer.setSize(width, 460);
+      camera.aspect = width / 460;
+      camera.updateProjectionMatrix();
+    });
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => { showWelcome(); applyBg(); }, { once: true });
-  } else {
-    showWelcome();
-    applyBg();
-  }
-})();
-</script>
-<!-- HYEON_3D_ONLY_END -->
+    buildMesh();
+    (function loop() {
+      requestAnimationFrame(loop);
+      controls.update();
+      renderer.render(scene, camera);
+    })();
+  </script>
 </body>
 </html>
