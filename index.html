@@ -5,12 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Hyeon</title>
   <script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Pretendard", "Noto Sans KR", "Segoe UI", sans-serif;
+  }
+</style>
 </head>
 <body class="min-h-screen bg-white text-[#1d1d1f]">
-  <header class="border-b border-black/10 bg-white">
-    <div class="mx-auto flex h-14 max-w-6xl items-center justify-between px-6">
-      <button id="brandLogoBtn" type="button" class="text-base font-semibold tracking-tight">Hyeon</button>
-      <button id="nav3dBtn" type="button" class="text-[13px] font-medium tracking-tight text-[#1d1d1f] hover:text-[#0071e3]">3D View</button>
+    <header class="border-b border-black/10 bg-white">
+    <div class="mx-auto grid h-14 max-w-6xl grid-cols-3 items-center px-6">
+      <div class="justify-self-start">
+        <button id="brandLogoBtn" type="button" class="text-base font-semibold tracking-tight text-[#1d1d1f]">Hyeon</button>
+      </div>
+      <nav aria-label="주요 메뉴" class="justify-self-center">
+        <button id="nav3dBtn" type="button" class="text-[13px] font-medium tracking-tight text-[#1d1d1f] hover:text-[#0071e3]">3D View</button>
+      </nav>
+      <div aria-hidden="true" class="justify-self-end"></div>
     </div>
   </header>
 
@@ -284,5 +294,8 @@
       renderer.render(scene, camera);
     })();
   </script>
+  <footer class="border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + Gemini API
+  </footer>
 </body>
 </html>
