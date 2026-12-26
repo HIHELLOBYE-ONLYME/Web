@@ -58,6 +58,14 @@
             <span class="font-semibold">로컬 AI (Ollama)</span>
             <input id="ollamaModel" value="qwen2.5vl:7b" aria-label="모델 이름" class="w-36 rounded-lg border border-black/15 bg-[#fafafa] px-2 py-1 font-mono text-[11px]" />
           </div>
+          <details id="remoteBox">
+            <summary class="cursor-pointer text-[11px] text-[#6e6e73]">다른 PC에서 접속할 때</summary>
+            <div class="mt-2 space-y-1.5">
+              <input id="aiServer" type="url" placeholder="서버 주소 (https://….trycloudflare.com)" aria-label="서버 주소" class="w-full rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1.5 font-mono text-[11px]" />
+              <input id="aiPassword" type="password" placeholder="비밀번호" aria-label="비밀번호" class="w-full rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1.5 font-mono text-[11px]" />
+              <p class="text-[11px] text-[#6e6e73]">AI를 돌리는 내 PC에서는 비워 두세요.</p>
+            </div>
+          </details>
           <button id="analyzeBtn" type="button" class="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0071e3] px-3 py-1.5 font-medium text-white transition hover:bg-[#0062c4] active:scale-95"><span id="analyzeSpinner" class="hidden h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white"></span><span id="analyzeLabel">도면 해석</span></button>
           <div id="analyzeStatus" role="status" class="text-[11px] text-[#6e6e73]">대기 중</div>
         </div>
@@ -395,6 +403,14 @@
       fileInput.disabled = busy;
     }
 
+    const serverInput = document.getElementById("aiServer");
+    const passwordInput = document.getElementById("aiPassword");
+    serverInput.value = localStorage.getItem("hyeon_ai_server") || "";
+    passwordInput.value = sessionStorage.getItem("hyeon_ai_password") || ""; // 창을 닫으면 지워집니다.
+    if (serverInput.value) document.getElementById("remoteBox").open = true;
+    serverInput.addEventListener("input", () => localStorage.setItem("hyeon_ai_server", serverInput.value.trim()));
+    passwordInput.addEventListener("input", () => sessionStorage.setItem("hyeon_ai_password", passwordInput.value.trim()));
+
     async function analyze() {
       if (!fileInput.files.length) return (statusEl.textContent = "도면을 먼저 불러오세요.");
       const basic = { width: wInput, depth: dInput, height: hInput };
@@ -420,6 +436,10 @@
       small.height = Math.round(preview.height * scale);
       small.getContext("2d").drawImage(preview, 0, 0, small.width, small.height);
 
+      const server = serverInput.value.trim().replace(/\/+$/, "");
+      if (server && !server.startsWith("https://")) return (statusEl.textContent = "서버 주소는 https:// 로 시작해야 합니다.");
+      const headers = { "Content-Type": "application/json" };
+      if (server) headers.Authorization = `Bearer ${passwordInput.value.trim()}`;
       clearResult();
       running = new AbortController();
       const timeout = setTimeout(() => running.abort("timeout"), 5 * 60 * 1000);
@@ -435,10 +455,10 @@
       tick();
       setBusy(true);
       try {
-        const res = await fetch("http://localhost:11434/api/chat", {
+        const res = await fetch(`${server || "http://localhost:11434"}/api/chat`, {
           method: "POST",
           signal: running.signal,
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify({
             model: modelInput.value.trim(),
             stream: true,
@@ -512,6 +532,8 @@
         statusEl.textContent = running.signal.reason === "thinking" ? "이 모델은 생각이 너무 길어 중단했습니다. 모델 이름을 qwen2.5vl:7b 로 바꿔 주세요."
           : running.signal.reason === "cancel" ? "해석을 취소했습니다."
           : running.signal.reason === "timeout" ? "5분 안에 끝나지 않아 중단했습니다. PowerShell 에서 'ollama ps' 결과를 확인해 주세요."
+          : err instanceof TypeError && server
+          ? "AI 서버에 연결할 수 없습니다. 내 PC의 서버 창이 켜져 있는지, 주소가 맞는지 확인하세요."
           : err instanceof TypeError
           ? "Ollama에 연결할 수 없습니다. 실행 중인지, OLLAMA_ORIGINS 설정을 했는지 확인하세요."
           : `오류: ${err.message}`;
