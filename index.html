@@ -1117,7 +1117,7 @@
     // ---- 간략 밸브: 디스크 회전, 이동 범위, 간섭 확인 ----
     // 좌표(도면 기준): X 폭, Y 배관(유체) 방향, Z 높이. 축은 Z, 디스크는 Z 를 중심으로 돕니다.
     const VALVE = [
-      ["d", "구경 ød", 300], ["L", "면간 L", 80], ["od", "몸체 외경", 440], ["pcd", "PCD", 390],
+      ["d", "구경 ød", 300], ["L", "면간 L", 80], ["od", "몸체 외경", 440], ["ftA", "앞 플랜지 두께", 18], ["ftB", "뒤 플랜지 두께", 18], ["pcd", "PCD", 390],
       ["t", "디스크 두께", 30], ["e", "축 편심(Y)", 10], ["shaft", "축 지름", 40], ["pipe", "배관 내경", 300],
       ["H1", "중심→바닥 H1", 260], ["H2", "중심→상부 H2", 300], ["H3", "브래킷 H3", 100], ["H4", "구동기 높이 H4", 300],
       ["aw", "구동기 폭(X)", 500], ["ad", "구동기 깊이(Y)", 300], ["ax", "구동기 X 치우침", 100]
@@ -1191,6 +1191,8 @@
     }
 
     // 이 모드의 좌표: x = 폭, y = 위(축 방향), z = 배관 방향. 원점은 배관 중심과 축이 만나는 높이입니다.
+    const flangeThick = (side) => Math.min(valve[side > 0 ? "ftA" : "ftB"], valve.L * 0.45);
+    const barrelRadius = () => Math.min(valve.od / 2, valve.d / 2 + Math.max(10, (valve.od - valve.d) / 2 * 0.42));
     const flangeOd = (side) => valve[side > 0 ? "odA" : "odB"] || valve.od;
     function buildValve() {
       if (valveGroup) {
@@ -1234,9 +1236,11 @@
         mesh.rotation.x = Math.PI / 2;
         return mesh;
       };
-      // ---- 몸체: 구경만 뚫린 단순한 링 (앞뒤 반쪽은 외경을 따로 바꿀 수 있음) ----
+      // ---- 몸체: 앞뒤 플랜지와 그 사이의 좁은 몸통 (보강대 없음) ----
       const BODY = 0x3b82f6, bodyAt = { opacity: clear ? 0.25 : 1 };
-      for (const side of [-1, 1]) ring(flangeOd(side) / 2, R, L / 2, BODY, { ...bodyAt, z: side * L / 4 });
+      const barrel = barrelRadius(), ftA = flangeThick(1), ftB = flangeThick(-1);
+      for (const side of [-1, 1]) ring(flangeOd(side) / 2, R, flangeThick(side), BODY, { ...bodyAt, z: side * (L - flangeThick(side)) / 2 });
+      ring(barrel, R, L - ftA - ftB, BODY, { ...bodyAt, z: (ftB - ftA) / 2 });
 
       // ---- 위아래 목(넥), 하부 커버 ----
       const neck = Math.max(sr * 1.9, sr + 12), plate = Math.max(8, v.shaft * 0.3);
@@ -1245,8 +1249,8 @@
         if (to - from < 1) return;
         flatRing(neck, sr, to - from, BODY, { ...bodyAt, y: (from + to) / 2, z: zs });
       };
-      boss(out - 2, v.H2 - plate);
-      boss(-v.H1 + plate * 1.6, -out + 2);
+      boss(barrel - 2, v.H2 - plate);
+      boss(-v.H1 + plate * 1.6, -barrel + 2);
       flatRing(neck * 1.45, sr, plate, BODY, { ...bodyAt, y: v.H2 - plate / 2, z: zs });
       rod("y", neck * 1.15, plate, 0x64748b, { y: -v.H1 + plate * 1.1, z: zs }); // 하부 커버
 
@@ -1362,6 +1366,8 @@
         const key = side > 0 ? "odA" : "odB", name = side > 0 ? "앞 플랜지" : "뒤 플랜지";
         add("od" + side, `${name} 바깥 원`, circle("z", flangeOd(side) / 2, 0, 0, side * L / 2),
           { label: "플랜지 외경", value: () => two(flangeOd(side)), set: (n) => put(key, n) });
+        const thick = side > 0 ? "ftA" : "ftB";
+        add("ft" + side, `${name} 안쪽 테두리`, circle("z", flangeOd(side) / 2, 0, 0, side * (L / 2 - flangeThick(side))), field(thick, "플랜지 두께"));
         add("d" + side, `${name} 구경`, circle("z", R, 0, 0, side * L / 2), field("d", "구경 ød"));
       }
       const reach = Math.min(flangeOd(1), flangeOd(-1)) / 2;
@@ -1456,6 +1462,7 @@
         ...read
       };
       Object.assign(guess, {
+        ftA: round(guess.L * 0.22), ftB: round(guess.L * 0.22),
         od: round(guess.pcd * 1.09), t: round(d * 0.1), e: round(d * 0.015), shaft: round(d * 0.12), pipe: d,
         ad: round(guess.H4 * 0.8)
       });
@@ -1510,7 +1517,7 @@
       if (kind === "valve") {
         const v = valve, top = v.H1 + v.H2;
         equipment.parts = [
-          { name: "몸체", type: "ring", center: [0, 0, v.H1], axis: [0, 1, 0], od_front: flangeOd(1), od_back: flangeOd(-1), bore: v.d, length: v.L },
+          { name: "몸체", type: "ring", center: [0, 0, v.H1], axis: [0, 1, 0], od_front: flangeOd(1), od_back: flangeOd(-1), bore: v.d, length: v.L, flange_thickness_front: flangeThick(1), flange_thickness_back: flangeThick(-1), shell_od: two(barrelRadius() * 2) },
           { name: "디스크", type: "disc", center: [0, 0, v.H1], rotation_axis: { point: [0, v.e, v.H1], direction: [0, 0, 1] }, diameter: two(v.d - 2), thickness: v.t, open_deg: Number(valveAngle.value), travel_deg: [0, 90] },
           { name: "축", type: "cylinder", position: [0, v.e, 0], diameter: v.shaft, height: two(top + v.H3 + v.H4 * 0.12) },
           { name: "브래킷", type: "box", base_center: [0, 0, top], size: [two(Math.max(Math.max(v.shaft * 0.95, v.shaft / 2 + 12) * 3.2, v.od * 0.34)), two(Math.max(Math.max(v.shaft * 0.95, v.shaft / 2 + 12) * 2.6, v.od * 0.26)), v.H3] },
@@ -1690,7 +1697,8 @@
         preview.width = preview.height = 0;
       }
       if (state.kind === "valve") {
-        valve = { ...valve, odA: 0, odB: 0, ...state.valve };
+        const flange = Math.round((state.valve.L || valve.L) * 0.22);
+        valve = { ...valve, odA: 0, odB: 0, ftA: flange, ftB: flange, ...state.valve };
         VALVE.forEach(([key], i) => {
           const input = valveFields.children[i].querySelector("input");
           input.value = valve[key];
