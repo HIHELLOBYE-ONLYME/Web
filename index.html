@@ -81,7 +81,7 @@
         </div>
 
         <div class="overflow-hidden rounded-xl border border-black/10 bg-white p-2">
-          <canvas id="cadPreviewCanvas" class="max-h-44 w-full object-contain"></canvas>
+          <canvas id="cadPreviewCanvas" title="누르면 크게 보기" class="max-h-44 w-full cursor-zoom-in object-contain"></canvas>
         </div>
 
         <div id="pageBar" class="hidden items-center justify-center gap-2 text-xs">
@@ -149,6 +149,22 @@
       </aside>
     </section>
   </main>
+
+  <div id="pageView" class="fixed inset-0 z-50 hidden flex-col bg-[#14171c] text-white">
+    <div class="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
+      <div id="viewPages" class="flex items-center gap-2">
+        <button id="viewPrev" type="button" aria-label="이전 페이지" class="rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10 active:scale-95 disabled:opacity-30">◀</button>
+        <span id="viewPageName" class="min-w-24 text-center"></span>
+        <button id="viewNext" type="button" aria-label="다음 페이지" class="rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10 active:scale-95 disabled:opacity-30">▶</button>
+      </div>
+      <span class="ml-auto text-white/50">휠 확대 · 끌어서 이동</span>
+      <button id="viewFit" type="button" class="rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10 active:scale-95 disabled:opacity-30">화면에 맞춤</button>
+      <button id="viewClose" type="button" class="rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10 active:scale-95 disabled:opacity-30">닫기 (Esc)</button>
+    </div>
+    <div id="viewStage" class="relative flex-1 cursor-grab touch-none select-none overflow-hidden">
+      <canvas id="viewCanvas" class="absolute left-0 top-0 origin-top-left bg-white"></canvas>
+    </div>
+  </div>
 
   <div id="compareView" class="fixed inset-0 z-50 hidden flex-col bg-[#14171c] text-white">
     <div class="flex flex-wrap items-center gap-2 border-b border-white/10 px-4 py-2 text-xs">
@@ -670,6 +686,68 @@
       pageNext.disabled = !many || pageSelect.selectedIndex === pdfDoc.numPages - 1;
     }
 
+    // ---- 도면 크게 보기 ----
+    const pageView = document.getElementById("pageView");
+    const viewStage = document.getElementById("viewStage");
+    const viewCanvas = document.getElementById("viewCanvas");
+    const viewPrev = document.getElementById("viewPrev");
+    const viewNext = document.getElementById("viewNext");
+    let viewZoom = 1, viewX = 0, viewY = 0, viewFitZoom = 1, viewGrab = null;
+    const viewing = () => !pageView.classList.contains("hidden");
+    const placeView = () => { viewCanvas.style.transform = `translate(${viewX}px, ${viewY}px) scale(${viewZoom})`; };
+    function fitView() {
+      viewFitZoom = viewZoom = Math.min(viewStage.clientWidth / viewCanvas.width, viewStage.clientHeight / viewCanvas.height) * 0.98 || 1;
+      viewX = (viewStage.clientWidth - viewCanvas.width * viewZoom) / 2;
+      viewY = (viewStage.clientHeight - viewCanvas.height * viewZoom) / 2;
+      placeView();
+    }
+    function syncViewBar() {
+      document.getElementById("viewPages").style.visibility = pdfDoc && pdfDoc.numPages > 1 ? "visible" : "hidden";
+      document.getElementById("viewPageName").textContent = pageSelect.selectedOptions[0]?.text || "";
+      viewPrev.disabled = pagePrev.disabled;
+      viewNext.disabled = pageNext.disabled;
+    }
+    function drawView() {
+      if (!viewing()) return;
+      viewCanvas.width = preview.width;
+      viewCanvas.height = preview.height;
+      if (preview.width && preview.height) viewCanvas.getContext("2d").drawImage(preview, 0, 0);
+      syncViewBar();
+      fitView();
+    }
+    preview.addEventListener("click", () => {
+      if (!sourceFile || !preview.width) return;
+      pageView.classList.replace("hidden", "flex");
+      drawView();
+    });
+    const closeView = () => pageView.classList.replace("flex", "hidden");
+    const turnPage = (button) => { button.click(); syncViewBar(); };
+    viewPrev.addEventListener("click", () => turnPage(pagePrev));
+    viewNext.addEventListener("click", () => turnPage(pageNext));
+    document.getElementById("viewFit").addEventListener("click", fitView);
+    document.getElementById("viewClose").addEventListener("click", closeView);
+    viewStage.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const box = viewStage.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
+      const next = Math.min(Math.max(viewZoom * Math.exp(-e.deltaY * 0.0015), viewFitZoom * 0.5), Math.max(4, viewFitZoom * 8));
+      viewX = x - (x - viewX) * next / viewZoom;
+      viewY = y - (y - viewY) * next / viewZoom;
+      viewZoom = next;
+      placeView();
+    }, { passive: false });
+    viewStage.addEventListener("pointerdown", (e) => { viewGrab = [e.clientX - viewX, e.clientY - viewY]; viewStage.setPointerCapture(e.pointerId); });
+    viewStage.addEventListener("pointermove", (e) => { if (viewGrab) { viewX = e.clientX - viewGrab[0]; viewY = e.clientY - viewGrab[1]; placeView(); } });
+    for (const type of ["pointerup", "pointercancel"]) viewStage.addEventListener(type, () => { viewGrab = null; });
+    window.addEventListener("resize", () => { if (viewing()) fitView(); });
+    window.addEventListener("keydown", (e) => {
+      if (!viewing()) return;
+      if (e.key === "Escape") closeView();
+      else if (e.key === "ArrowLeft") turnPage(pagePrev);
+      else if (e.key === "ArrowRight") turnPage(pageNext);
+      else return;
+      e.preventDefault();
+    });
+
     async function showPage(number) {
       const ticket = ++loading;
       pageSelect.value = String(number);
@@ -693,6 +771,7 @@
         pdfText = text;
         statusEl.textContent = "";
         analyzeBtn.disabled = false;
+        drawView();
       } catch (err) {
         if (ticket === loading) statusEl.textContent = `페이지를 열 수 없습니다: ${err.message}`;
       }
@@ -2341,7 +2420,7 @@
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + 로컬 AI (Ollama) · 버전 12-27 치수 표시
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + 로컬 AI (Ollama) · 버전 12-27 도면 크게 보기
   </footer>
 </body>
 </html>
