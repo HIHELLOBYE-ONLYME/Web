@@ -503,6 +503,8 @@
   const passInput = document.getElementById("hyeonPass");
   if (!gate || !form || !btn) return;
 
+  gate.style.setProperty("display", "flex", "important");
+
   function submitAuth(e) {
     if (e) {
       e.preventDefault();
@@ -512,7 +514,7 @@
     const p = passInput ? passInput.value : "";
     if (u === "1" && p === "1") {
       if (msg) msg.textContent = "";
-      gate.style.cssText = "display:none !important;";
+      gate.style.setProperty("display", "none", "important");
     } else if (u.length < 4 || p.length < 4) {
       if (msg) msg.textContent = "아이디와 비밀번호는 최소 4자 이상 입력하세요.";
     } else {
@@ -533,8 +535,8 @@
 </script>
 <script>
 (function () {
-  const K_URL = "hyeon_bridge_url";
-  const urlInput = document.getElementById("hyeonBridgeUrl");
+  const BRIDGE_URL = "http://127.0.0.1:8765";
+  const BRIDGE_TOKEN = "hyeon-local-secret-2026";
   let activeProfile = "aveva";
 
   document.querySelectorAll("header a, header button, nav a, nav button").forEach((el) => {
@@ -544,35 +546,57 @@
     if (t.includes("naver") || t.includes("smartstore")) el.addEventListener("click", () => (activeProfile = "naver"));
   });
 
+  const form = document.getElementById("promptForm");
   const runBtn = Array.from(document.querySelectorAll("button")).find((b) => (b.textContent || "").trim() === "실행");
-  const input = document.querySelector('input[type="text"]:not(#hyeonUser), textarea');
-  const logBox = Array.from(document.querySelectorAll("pre, code, div")).find((el) => (el.textContent || "").includes("[SYSTEM]"));
-  if (runBtn && input) {
-    runBtn.addEventListener("click", async (e) => {
+  const input = (form && form.querySelector("input, textarea")) || document.querySelector('input[type="text"]:not(#hyeonUser), textarea');
+  const logBox =
+    document.getElementById("logOutput") ||
+    document.querySelector("[data-log]") ||
+    Array.from(document.querySelectorAll("pre, code")).pop() ||
+    Array.from(document.querySelectorAll("div")).find((el) => (el.textContent || "").includes("실시간 실행 로그") && el.children.length <= 2);
+
+  function appendLog(line) {
+    if (!logBox) return;
+    const pre = logBox.tagName === "PRE" || logBox.tagName === "CODE" ? logBox : logBox.querySelector("pre, code") || logBox;
+    pre.textContent = (pre.textContent ? pre.textContent + "\n" : "") + line;
+    pre.scrollTop = pre.scrollHeight;
+  }
+
+  async function triggerRun(e) {
+    if (e) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      const prompt = (input.value || "").trim();
-      const base = ((urlInput && urlInput.value) || localStorage.getItem(K_URL) || "http://127.0.0.1:8765").replace(/\/+$/, "");
-      if (!prompt) return;
-      const append = (line) => {
-        if (!logBox) return;
-        logBox.textContent += `\n${line}`;
-        logBox.scrollTop = logBox.scrollHeight;
-      };
-      append(`[BRIDGE] ${activeProfile} 실행 요청`);
-      try {
-        const res = await fetch(`${base}/run`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Bridge-Token": "hyeon-local-secret-2026" },
-          body: JSON.stringify({ prompt, profile: activeProfile })
-        });
-        const data = await res.json();
-        append(data.stdout || data.stderr || data.error || JSON.stringify(data));
-      } catch (err) {
-        append(`[ERROR] ${err.message}`);
+    }
+    const prompt = (input ? input.value : "").trim();
+    if (!prompt) {
+      appendLog("[BRIDGE] 프롬프트를 입력하세요.");
+      return;
+    }
+    appendLog(`[BRIDGE] ${activeProfile} -> ${BRIDGE_URL}/run 요청 중...`);
+    try {
+      const res = await fetch(`${BRIDGE_URL}/run`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Bridge-Token": BRIDGE_TOKEN
+        },
+        body: JSON.stringify({ prompt, profile: activeProfile })
+      });
+      const text = await res.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch (_) {}
+      if (!res.ok) {
+        appendLog(`[HTTP ${res.status}] ${data?.error || text}`);
+        return;
       }
-    }, true);
+      appendLog(data?.stdout || data?.stderr || text || "(빈 응답)");
+    } catch (err) {
+      appendLog(`[ERROR] 브리지 연결 실패: ${err.message}`);
+    }
   }
+
+  if (form) form.addEventListener("submit", triggerRun, true);
+  if (runBtn) runBtn.addEventListener("click", triggerRun, true);
 })();
 </script>
 </body>
