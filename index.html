@@ -100,7 +100,7 @@
 
       <!-- 가운데: 메뉴 3개 -->
       <nav class="flex items-center gap-5 sm:gap-9" aria-label="주요 메뉴">
-        <button data-tab="view3d" class="nav-item relative py-1 text-[12px] font-medium tracking-tight text-apple-blue sm:text-[13px]">3D View</button>
+        <button type="button" data-tab="view3d" class="nav-item relative py-1 text-[12px] font-medium tracking-tight text-apple-blue sm:text-[13px]">3D View</button>
       </nav>
 
       <!-- 오른쪽: 검색 아이콘 -->
@@ -881,5 +881,32 @@ if (host && section) {
   sync();
 })();
 </script>
+<!-- HYEON_3D_ONLY_START -->
+<script>
+(() => {
+  const cad = document.getElementById("cadWorkspace");
+  const main = document.querySelector("main");
+  if (!cad || !main) return;
+
+  const showOnly3D = () => {
+    Array.from(main.children).forEach((el) => {
+      if (el.tagName === "SCRIPT") return;
+      const isCad = el === cad;
+      el.classList.toggle("hidden", !isCad);
+    });
+    cad.classList.remove("hidden");
+    cad.classList.add("grid");
+    window.dispatchEvent(new Event("resize"));
+  };
+
+  document.querySelector('[data-tab="view3d"]')?.addEventListener("click", showOnly3D);
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", showOnly3D, { once: true });
+  } else {
+    showOnly3D();
+  }
+})();
+</script>
+<!-- HYEON_3D_ONLY_END -->
 </body>
 </html>
