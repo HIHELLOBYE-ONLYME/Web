@@ -91,6 +91,7 @@
         </div>
 
         <button id="traceOpen" type="button" class="w-full rounded-lg bg-[#0071e3] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0077ed] active:scale-95">도면 선으로 3D 만들기 (AI 없이)</button>
+        <button id="traceManual" type="button" class="mt-1 w-full rounded-lg px-3 py-1 text-[11px] text-neutral-500 underline hover:text-neutral-800">결과가 다르면 영역 직접 지정</button>
         <button id="compareOpen" type="button" class="w-full rounded-lg border border-black/15 bg-white px-3 py-1.5 text-xs font-medium hover:bg-black/5 active:scale-95">도면에 3D 겹쳐 보기</button>
 
         <div class="space-y-2 rounded-xl border border-black/10 bg-white p-3 text-xs">
@@ -917,35 +918,20 @@
       return far <= tol ? [a, b] : [...simplify(points.slice(0, at + 1), tol).slice(0, -1), ...simplify(points.slice(at), tol)];
     }
 
-    // 마스크의 이어진 덩어리마다 바깥 윤곽을 돌려줍니다.
+    // 마스크의 이어진 덩어리마다 감싸는 상자를 돌려줍니다.
     function blobs(mask, W, H, minArea) {
       const seen = new Uint8Array(W * H), out = [];
       for (let start = 0; start < W * H; start++) {
         if (!mask[start] || seen[start]) continue;
-        const cells = [start], mine = new Set([start]);
+        const cells = [start];
         seen[start] = 1;
         for (let i = 0; i < cells.length; i++) {
           const p = cells[i], x = p % W;
-          for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) if (q >= 0 && q < W * H && mask[q] && !seen[q]) { seen[q] = 1; mine.add(q); cells.push(q); }
+          for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) if (q >= 0 && q < W * H && mask[q] && !seen[q]) { seen[q] = 1; cells.push(q); }
         }
         if (cells.length < minArea) continue;
-        // Moore 방식 윤곽 추적. start 는 덩어리의 맨 위 왼쪽 점입니다.
-        const around = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
-        const on = (x, y) => x >= 0 && x < W && y >= 0 && y < H && mine.has(y * W + x);
-        const first = [start % W, Math.floor(start / W)];
-        let [x, y] = first, dir = 0;
-        const path = [first];
-        for (let n = 0; n < cells.length * 4; n++) {
-          let moved = false;
-          for (let k = 0; k < 8; k++) {
-            const d = (dir + 6 + k) % 8, nx = x + around[d][0], ny = y + around[d][1];
-            if (on(nx, ny)) { x = nx; y = ny; dir = d; moved = true; break; }
-          }
-          if (!moved || (x === first[0] && y === first[1])) break;
-          path.push([x, y]);
-        }
-        const xs = path.map((q) => q[0]), ys = path.map((q) => q[1]);
-        out.push({ path, area: cells.length, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] });
+        const xs = cells.map((p) => p % W), ys = cells.map((p) => Math.floor(p / W));
+      out.push({ box: [xs.reduce((a, b) => Math.min(a, b)), ys.reduce((a, b) => Math.min(a, b)), xs.reduce((a, b) => Math.max(a, b)), ys.reduce((a, b) => Math.max(a, b))] });
       }
       return out;
     }
@@ -1031,12 +1017,12 @@
           profile: rows.map(([y, ra, rb]) => [(mid - y) * unit, ra * unit, rb * unit]).reverse() });
       }
 
-      // 3) 남는 부분(옆에 붙은 기기)은 정면 윤곽을 두께만큼 밀어냅니다.
+      // 3) 남는 부분(옆에 붙은 기기)은 사각형 상자 하나로 나타냅니다.
       const rest = new Uint8Array(front.W * front.H);
       for (let y = 0; y < front.H; y++) for (let x = 0; x < front.W; x++) rest[y * front.W + x] = front.at(x, y) && !core[y * front.W + x] ? 1 : 0;
       let area = 0;
       for (let i = 0; i < core.length; i++) area += core[i];
-      blobs(rest, front.W, front.H, area * 0.006).forEach((blob, n) => {
+      blobs(rest, front.W, front.H, area * 0.02).forEach((blob, n) => {
         const [bx0, by0, bx1, by1] = blob.box;
         if (Math.min(bx1 - bx0, by1 - by0) < h * 0.02) return; // 얇은 조각은 버립니다.
         let y0 = -Math.min(bx1 - bx0, by1 - by0) / 2 * unit, y1 = -y0;
@@ -1056,8 +1042,7 @@
           }
         }
         const center = [X((bx0 + bx1) / 2), (y0 + y1) / 2, Z((by0 + by1) / 2)];
-        const profile = simplify([...blob.path, blob.path[0]], 2.5).slice(0, -1).map(([x, y]) => [X(x) - center[0], Z(y) - center[2]]);
-        if (profile.length > 2) parts.push({ name: `부속 기기 ${n + 1}`, type: "extrude", axis: "y", center, size: [0, 0, y1 - y0], profile });
+      parts.push({ name: `부속 기기 ${n + 1}`, type: "box", axis: "z", center, size: [(bx1 - bx0) * unit, y1 - y0, (by1 - by0) * unit], profile: [] });
       });
       return parts;
     }
@@ -1122,6 +1107,112 @@
       const y = [a[1], b[1]].map((v) => Math.max(0, Math.min(preview.height, (v - viewY) / viewZoom))).sort((p, q) => p - q);
       return [x[0], y[0], x[1], y[1]];
     };
+    // 도면 전체에서 정면도와 측면도를 찾습니다 (긴 변 2400px).
+    function findViews(canvas) {
+      const W = canvas.width, H = canvas.height, d = canvas.getContext("2d").getImageData(0, 0, W, H).data;
+      const ink = new Uint8Array(W * H);
+      for (let i = 0; i < W * H; i++) ink[i] = d[i * 4] < 236 ? 1 : 0;
+
+      // 1) 치수선 지우기: 긴 가로·세로줄 가운데 양 끝에 화살촉이 있는 것.
+      const runs = [];
+      const erase = [], minRun = Math.round(Math.max(W, H) * 0.035);
+      for (const flat of [true, false]) {
+        const N = flat ? W : H, M = flat ? H : W;
+        const at = (i, j) => (i >= 0 && i < N && j >= 0 && j < M ? ink[flat ? j * W + i : i * W + j] : 0);
+        // 화살촉: 줄 끝 가까이에서 줄의 위아래 양쪽으로 조금 벌어진 점이 있습니다.
+        const arrow = (end, j, step) => {
+          // 줄 자체의 굵기(가운데 쪽에서 잰 값)보다 두꺼워지는 곳이 화살촉입니다.
+          const width = (i, dir) => { let n = 0; while (n < 14 && at(i, j + dir * (n + 1))) n++; return n; };
+          const far = (dir) => Math.min(...[30, 37, 44].map((k) => width(end + step * k, dir)));
+          const a0 = far(-1), b0 = far(1);
+          let up = 0;
+          for (let k = 4; k <= 18; k++) {
+            const a = width(end + step * k, -1), b = width(end + step * k, 1);
+            if (a > a0 && b > b0 && a + b >= a0 + b0 + 3 && a <= 12 && b <= 12) up++;
+          }
+          return up >= 3;
+        };
+        const crosses = (end, j) => [-4, -2, 0, 2, 4].some((o) => {
+          let a = 0, b = 0;
+          while (a < 40 && at(end + o, j - a - 1)) a++;
+          while (b < 40 && at(end + o, j + b + 1)) b++;
+          return a + b >= 40;
+        });
+        for (let j = 0; j < M; j++) {
+          let i = 0;
+          while (i < N) {
+            if (!at(i, j)) { i++; continue; }
+            let e = i, miss = 0;
+            for (let k = i + 1; k < N && miss <= 2; k++) { if (at(k, j)) { e = k; miss = 0; } else miss++; }
+            if (e - i >= minRun) {
+              runs.push([flat, i, e, j]);
+              const head = arrow(i, j, 1) || arrow(i + 8, j, 1) || arrow(i - 8, j, 1), tail = arrow(e, j, -1) || arrow(e - 8, j, -1) || arrow(e + 8, j, -1);
+              // 한쪽 화살촉만 보여도 반대쪽 끝이 보조선에 닿아 있으면 치수선입니다.
+              const long = e - i >= minRun * 2.3;
+if ((head && tail) || (long && ((head && crosses(e, j)) || (tail && crosses(i, j))))) erase.push([flat, i, e, j]);
+            }
+            i = e + 1;
+          }
+        }
+      }
+      // 끝이 치수선에 닿는 긴 선도 보조선입니다.
+      const dims = erase.slice();
+      for (const [flat, a, e, j] of runs) if ([a, e].some((end) => dims.some(([f, da, de, dj]) => f !== flat && Math.abs(end - dj) <= 10 && j > da + 8 && j < de - 8))) erase.push([flat, a, e, j]);
+      const extensions = [];
+      for (const [flat, a, e, j] of erase) for (const end of [a, e]) {
+        const at = (i, k) => { const x = flat ? i : k, y = flat ? k : i; return x >= 0 && x < W && y >= 0 && y < H && ink[y * W + x]; };
+        for (let o = -6; o <= 6; o++) for (const dir of [-1, 1])
+          for (let k = j, miss = 0; miss <= 3; k += dir) {
+            if (at(end + o, k)) { extensions.push((flat ? k : end + o) * W + (flat ? end + o : k)); miss = 0; } else miss++;
+          }
+      }
+      for (const p of extensions) for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if (p + dy * W + dx >= 0 && p + dy * W + dx < W * H) ink[p + dy * W + dx] = 0;
+      for (const [flat, a, e, j] of erase) {
+        for (let k = -7; k <= 7; k++) for (let i = a - 10; i <= e + 10; i++) {
+          const x = flat ? i : j + k, y = flat ? j + k : i;
+          if (x >= 0 && x < W && y >= 0 && y < H) ink[y * W + x] = 0;
+        }
+      }
+      // 2) 남은 선을 조금 부풀려 이어진 덩어리를 만듭니다. 글자 같은 작은 덩어리는 버립니다.
+      const r = Math.round(Math.max(W, H) * 0.006), fat = new Uint8Array(W * H);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (ink[y * W + x])
+        for (let v = Math.max(0, y - r); v <= Math.min(H - 1, y + r); v++) fat.fill(1, v * W + Math.max(0, x - r), v * W + Math.min(W - 1, x + r) + 1);
+      const groups = [], seen = new Uint8Array(W * H);
+      for (let s = 0; s < W * H; s++) {
+        if (!fat[s] || seen[s]) continue;
+        const stack = [s]; seen[s] = 1;
+        let x0 = W, y0 = H, x1 = 0, y1 = 0, n = 0;
+        while (stack.length) {
+          const p = stack.pop(), x = p % W, y = (p - x) / W;
+          if (ink[p]) { n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+          for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) if (q >= 0 && q < W * H && fat[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
+        }
+        if (n && Math.max(x1 - x0, y1 - y0) > Math.max(W, H) * 0.05) groups.push({ x0, y0, x1, y1, n });
+      }
+
+      // 3) 가까운 덩어리끼리 합치면 덩어리 하나가 뷰 하나입니다. 넓은 것이 정면도, 나란히 있는 것이 측면도입니다.
+      const near = Math.max(W, H) * 0.05;
+      for (let merged = true; merged; ) {
+        merged = false;
+        for (let a = 0; a < groups.length && !merged; a++) for (let b = a + 1; b < groups.length && !merged; b++) {
+          const p = groups[a], q = groups[b];
+          if (Math.max(p.x0, q.x0) - Math.min(p.x1, q.x1) < near && Math.max(p.y0, q.y0) - Math.min(p.y1, q.y1) < near) {
+            groups[a] = { x0: Math.min(p.x0, q.x0), y0: Math.min(p.y0, q.y0), x1: Math.max(p.x1, q.x1), y1: Math.max(p.y1, q.y1), n: p.n + q.n };
+            groups.splice(b, 1);
+            merged = true;
+          }
+        }
+      }
+      const area = (g) => (g.x1 - g.x0) * (g.y1 - g.y0);
+      const views = groups.sort((a, b) => area(b) - area(a)).filter((g) => area(g) > area(groups[0]) * 0.15);
+      if (!views.length) return [null, null];
+      const level = (a, b) => Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > (a.y1 - a.y0) * 0.5; // 같은 높이에 나란히
+      const pair = views.slice(1).find((v) => level(views[0], v));
+      const [front, side] = !pair ? [views[0], null] : [views[0], pair].sort((a, b) => b.x1 - b.x0 - (a.x1 - a.x0));
+      const box = (g) => g && [Math.max(0, g.x0 - 3), Math.max(0, g.y0 - 3), Math.min(W, g.x1 + 4), Math.min(H, g.y1 + 4)];
+      return [box(front), box(side)];
+    }
+    // front, side 를 주지 않으면 자동으로 찾습니다.
     function buildTrace(front, side) {
       const k = 2400 / Math.max(preview.width, preview.height); // 선 따기는 긴 변 2400px 에서 합니다.
       const sheet = document.createElement("canvas");
@@ -1132,7 +1223,19 @@
       g.fillRect(0, 0, sheet.width, sheet.height);
       g.drawImage(preview, 0, 0, sheet.width, sheet.height);
       try {
-        const [f, t] = [front, side].map((box) => box && silhouette(sheet, box.map((v) => v * k)));
+        let boxes = [front, side].map((box) => box && box.map((v) => v * k));
+        if (!front) {
+          boxes = findViews(sheet);
+          if (!boxes[0]) throw new Error("뷰를 찾지 못했습니다. '영역 직접 지정'을 눌러 주세요.");
+          const [a, b] = boxes;
+          if (b && b[0] > a[0]) { // 오른쪽에 놓인 측면도는 앞쪽이 왼쪽이라 좌우를 뒤집습니다.
+            const w = b[2] - b[0], h = b[3] - b[1], cut = document.createElement("canvas");
+            cut.width = w; cut.height = h;
+            cut.getContext("2d").drawImage(sheet, b[0], b[1], w, h, 0, 0, w, h);
+            g.save(); g.translate(b[0] + w, b[1]); g.scale(-1, 1); g.drawImage(cut, 0, 0); g.restore();
+          }
+        }
+        const [f, t] = boxes.map((box) => box && silhouette(sheet, box));
         const parts = cleanParts(traceParts(f, t, 1));
         if (!parts.length) throw new Error("윤곽을 찾지 못했습니다. 형상 전체를 다시 감싸 주세요.");
         clearResult();
@@ -1142,12 +1245,20 @@
         frameGeneral();
         showGeneralFields();
         document.getElementById("generalBox").open = true;
-        statusEl.textContent = "'전체 높이'에 도면의 실제 높이를 넣으면 mm 크기가 됩니다.";
+        const used = front ? "" : boxes[1] ? "정면도와 측면도를 자동으로 찾았습니다. " : "정면도만 찾았습니다. ";
+        statusEl.textContent = `${used}'전체 높이'에 실제 높이를 넣으면 mm 크기가 됩니다.`;
       } catch (err) {
         statusEl.textContent = `선으로 만들지 못했습니다: ${err.message}`;
       }
     }
-    document.getElementById("traceOpen").addEventListener("click", () => {
+    document.getElementById("traceOpen").addEventListener("click", (e) => {
+      if (!sourceFile || !preview.width) return (statusEl.textContent = "먼저 도면을 불러오세요.");
+      const button = e.currentTarget, label = button.textContent;
+      button.disabled = true;
+      button.textContent = "만드는 중 …";
+      setTimeout(() => { buildTrace(null, null); button.disabled = false; button.textContent = label; }, 30);
+    });
+    document.getElementById("traceManual").addEventListener("click", () => {
       if (!sourceFile || !preview.width) return (statusEl.textContent = "먼저 도면을 불러오세요.");
       tracing = {};
       pageView.classList.replace("hidden", "flex");
@@ -2954,7 +3065,7 @@
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 선으로 만들기
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 뷰 자동 찾기
   </footer>
 </body>
 </html>
