@@ -99,6 +99,7 @@
             <option value="big">내 PC의 정밀 AI (느림, qwen3.8:27b)</option>
             <option value="claude">Claude API (내 키, 유료)</option>
           </select>
+          <input id="sizeHint" type="text" placeholder="표에 사이즈가 여러 개면 만들 사이즈 (예: 150A)" aria-label="만들 사이즈" class="w-full rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1.5 text-[11px]" />
           <input id="claudeKey" type="password" autocomplete="off" placeholder="Claude API 키 붙여넣기 (이 브라우저에만 저장)" aria-label="Claude API 키" class="hidden w-full rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1.5 font-mono text-[11px]" />
           <details id="remoteBox">
             <summary class="cursor-pointer text-[11px] text-[#6e6e73]">다른 PC에서 접속할 때</summary>
@@ -127,6 +128,10 @@
           </label>
         </div>
 
+        <details id="generalBox" class="hidden rounded-xl border border-black/10 bg-white p-3 text-xs">
+          <summary class="cursor-pointer font-medium">치수 <span id="generalNote" class="font-normal text-[#6e6e73]"></span></summary>
+          <div id="generalFields" class="mt-2 max-h-96 space-y-2 overflow-y-auto"></div>
+        </details>
         <details id="hingeBox" class="rounded-xl border border-black/10 bg-white p-3 text-xs [&:has(#hingeFields.hidden)]:hidden">
           <summary class="cursor-pointer select-none font-medium">치수</summary>
           <div id="hingeFields" class="mt-2 hidden grid-cols-3 gap-2"></div>
@@ -141,7 +146,8 @@
             <option value="flange">원형 플랜지</option>
             <option value="bracket">L-브래킷</option>
             <option value="hinge">경첩</option>
-          </select>
+          <option value="general">도면 형상</option>
+</select>
           <button id="cadBuildBtn" type="button" class="flex-1 rounded-lg bg-[#1d1d1f] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-black active:scale-95 disabled:opacity-60">3D 반영</button>
         </div>
         <div id="valvePanel" class="hidden space-y-2 rounded-xl border border-black/10 bg-white p-3 text-xs">
@@ -470,6 +476,9 @@
       hideValve();
       for (const el of Object.values(hingeInputs)) { el.value = ""; mark(el, ""); }
       overrides = {};
+      general = null;
+      generalPick = -1;
+      document.getElementById("generalBox").classList.add("hidden");
       scene.remove(meshGroup);
       meshGroup = new THREE.Group();
       built = false;
@@ -572,8 +581,128 @@
       });
     }
 
+    // ---- 도면 형상: AI 가 읽은 기본 입체를 조합합니다 (도면 좌표: X 폭, Y 깊이, Z 높이) ----
+    let general = null, generalPick = -1;
+    const PART_COLORS = [0x2563eb, 0x64748b, 0x7c3aed, 0x0f766e, 0xb45309, 0x475569, 0x0369a1, 0x9f1239];
+    const SIZE_NAMES = {
+      box: ["가로 X", "세로 Y", "높이 Z"], cylinder: ["지름", "안지름", "길이"], cone: ["시작 지름", "끝 지름", "길이"],
+      sphere: ["지름"], extrude: [null, null, "두께"], revolve: []
+    };
+    // 값이 모자라거나 크기가 없는 부품은 버립니다.
+    function cleanParts(list) {
+      const num = (v) => typeof v === "number" && Number.isFinite(v);
+      const triple = (v) => Array.from({ length: 3 }, (_, i) => (num(v?.[i]) ? v[i] : 0));
+      return (Array.isArray(list) ? list : []).slice(0, 200).map((part) => ({
+        name: String(part?.name || "부품").slice(0, 40), type: part?.type, axis: ["x", "y", "z"].includes(part?.axis) ? part.axis : "z",
+        center: triple(part?.center), size: triple(part?.size).map(Math.abs),
+        profile: (Array.isArray(part?.profile) ? part.profile : []).filter((q) => num(q?.[0]) && num(q?.[1])).map((q) => [q[0], q[1]])
+      })).filter(({ type, size: [a, b, c], profile }) =>
+        type === "box" ? a > 0 && b > 0 && c > 0 : type === "cylinder" ? a > 0 && c > 0 : type === "cone" ? (a > 0 || b > 0) && c > 0
+          : type === "sphere" ? a > 0 : type === "extrude" ? c > 0 && profile.length > 2 : type === "revolve" ? profile.length > 2 : false);
+    }
+    // AI 는 부품마다 X·Y·Z 의 시작과 끝을 답합니다 (중심·크기보다 도면에서 읽기 쉽습니다).
+    function fromExtents(list) {
+      return (Array.isArray(list) ? list : []).map((part) => {
+        // width = X, depth = Y, height = Z. 이름을 말로 물어야 높이와 깊이를 바꿔 답하지 않습니다.
+        const range = ["width", "depth", "height"].map((k) => [Number(part?.[k]?.[0]) || 0, Number(part?.[k]?.[1]) || 0]);
+        const center = range.map(([a, b]) => (a + b) / 2), length = range.map(([a, b]) => Math.abs(b - a));
+        const axis = { width: 0, depth: 1, height: 2 }[part?.axis] ?? 2, cross = [0, 1, 2].filter((i) => i !== axis);
+        const across = (length[cross[0]] + length[cross[1]]) / 2, d = Math.abs(Number(part?.d) || 0);
+        const size = {
+          box: length, cylinder: [across, d, length[axis]], cone: [across, d, length[axis]],
+          sphere: [across, 0, 0], extrude: [0, 0, length[axis]]
+        }[part?.type] || [0, 0, 0];
+        const origin = part?.type === "extrude" ? [center[cross[0]], center[cross[1]]] : [0, center[axis]];
+        const profile = (Array.isArray(part?.profile) ? part.profile : []).map((q) => [q?.[0] - origin[0], q?.[1] - origin[1]]);
+        return { name: part?.name, type: part?.type, axis: "xyz"[axis], center, size, profile };
+      });
+    }
+    function partGeometry({ type, axis, size: [a, b, c], profile }) {
+      const along = (geo) => (axis === "z" ? geo.rotateX(Math.PI / 2) : axis === "x" ? geo.rotateZ(-Math.PI / 2) : geo);
+      const lathe = (points) => new THREE.LatheGeometry([...points, points[0]].map(([r, h]) => new THREE.Vector2(Math.max(0, r), h)), sides);
+      if (type === "box") return new THREE.BoxGeometry(a, b, c);
+      if (type === "sphere") return new THREE.SphereGeometry(a / 2, sides, Math.max(6, sides / 2));
+      if (type === "cone") return along(new THREE.CylinderGeometry(b / 2, a / 2, c, sides));
+      if (type === "cylinder") {
+        if (!(b > 0 && b < a)) return along(new THREE.CylinderGeometry(a / 2, a / 2, c, sides));
+        return along(lathe([[b / 2, -c / 2], [a / 2, -c / 2], [a / 2, c / 2], [b / 2, c / 2]]));
+      }
+      if (type === "revolve") return along(lathe(profile));
+      const geo = new THREE.ExtrudeGeometry(new THREE.Shape(profile.map(([u, v]) => new THREE.Vector2(u, v))), { depth: c, bevelEnabled: false });
+      geo.translate(0, 0, -c / 2);
+      // 윤곽의 (u, v) 는 축이 z 면 (x, y), y 면 (x, z), x 면 (y, z) 입니다.
+      if (axis === "y") geo.rotateX(Math.PI / 2);
+      if (axis === "x") geo.applyMatrix4(new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(1, 0, 0)));
+      return geo;
+    }
+    function buildGeneral() {
+      const group = new THREE.Group();
+      (general?.parts || []).forEach((part, i) => {
+        const color = i === generalPick ? 0xfde047 : PART_COLORS[i % PART_COLORS.length];
+        const mesh = new THREE.Mesh(partGeometry(part), new THREE.MeshStandardMaterial({ color, metalness: 0.2, roughness: 0.55, flatShading: true, side: THREE.DoubleSide, ...BEHIND }));
+        mesh.position.set(...part.center);
+        if (wireframe) edgesOnly(mesh);
+        else mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 25), new THREE.LineBasicMaterial({ color: 0x0b1220 })));
+        group.add(mesh);
+      });
+      group.rotation.x = -Math.PI / 2; // 도면의 위(Z)가 화면의 위가 되게
+      group.updateMatrixWorld(true);
+      const low = new THREE.Box3().setFromObject(group).min.y;
+      if (Number.isFinite(low)) group.position.y = -low; // 바닥에 올려놓습니다.
+      return group;
+    }
+    // 바닥에 올려놓고 전체가 보이게 카메라를 맞춥니다.
+    function frameGeneral() {
+      meshGroup.updateMatrixWorld(true);
+      const box3 = new THREE.Box3().setFromObject(meshGroup);
+      if (box3.isEmpty()) return;
+      const size = box3.getSize(new THREE.Vector3()), mid = box3.getCenter(new THREE.Vector3());
+      const span = Math.max(size.x, size.y, size.z);
+      controls.target.set(mid.x, size.y / 2, mid.z);
+      camera.position.set(mid.x + span * 1.1, size.y / 2 + span * 0.8, mid.z + span * 1.3);
+      controls.update();
+    }
+    // 부품마다 치수와 위치를 고칠 수 있습니다. 칸을 누르면 그 부품이 노랗게 보입니다.
+    function showGeneralFields() {
+      const list = document.getElementById("generalFields");
+      list.replaceChildren(...(general?.parts || []).map((part, i) => {
+        const row = document.createElement("div");
+        const title = document.createElement("p");
+        title.className = "font-medium";
+        title.textContent = `${i + 1}. ${part.name}`;
+        const grid = document.createElement("div");
+        grid.className = "grid grid-cols-3 gap-1";
+        const cells = [...(SIZE_NAMES[part.type] || []).map((name, k) => [name, part.size, k]), ...["위치 X", "위치 Y", "위치 Z"].map((name, k) => [name, part.center, k])];
+        for (const [name, values, k] of cells) {
+          if (!name) continue;
+          const label = document.createElement("label");
+          label.className = "flex flex-col text-[10px] text-[#6e6e73]";
+          const input = document.createElement("input");
+          input.type = "number";
+          input.value = Math.round(values[k] * 100) / 100;
+          input.className = "w-full rounded border border-black/15 px-1 py-0.5 font-mono text-[11px] text-[#1d1d1f]";
+          input.addEventListener("focus", () => { if (generalPick !== i) { generalPick = i; rebuildGeneral(); } });
+          input.addEventListener("change", () => { if (input.value !== "") { values[k] = Number(input.value); rebuildGeneral(); } });
+          label.append(name, input);
+          grid.append(label);
+        }
+        row.append(title, grid);
+        return row;
+      }));
+      document.getElementById("generalNote").textContent = `· 부품 ${general?.parts.length || 0}개 (초안, 도면과 대조하세요)`;
+    }
+    function rebuildGeneral() {
+      if (shapeSel.value === "general" && built) buildMesh();
+    }
+    document.getElementById("generalFields").addEventListener("focusout", (e) => {
+      if (document.getElementById("generalFields").contains(e.relatedTarget)) return;
+      generalPick = -1;
+      rebuildGeneral();
+    });
+
     function buildMesh() {
       built = true;
+      document.getElementById("generalBox").classList.toggle("hidden", shapeSel.value !== "general");
       // 경첩이 만들어지면 치수 칸을 보여줍니다.
       hingeFields.classList.toggle("hidden", shapeSel.value !== "hinge");
       hingeFields.classList.toggle("grid", shapeSel.value === "hinge");
@@ -586,6 +715,11 @@
       queueMicrotask(() => refreshEdges());
       if (mode === "hinge" && missingHinge().length) {
         meshGroup = new THREE.Group();
+        scene.add(meshGroup);
+        return;
+      }
+      if (mode === "general") {
+        meshGroup = buildGeneral();
         scene.add(meshGroup);
         return;
       }
@@ -941,6 +1075,8 @@
       if (server && !server.startsWith("https://")) return (statusEl.textContent = "서버 주소는 https:// 로 시작해야 합니다.");
       const headers = { "Content-Type": "application/json" };
       if (server) headers.Authorization = `Bearer ${passwordInput.value.trim()}`;
+      const hint = document.getElementById("sizeHint").value.trim();
+      const sizeRow = hint ? `If a table lists several sizes, use the row for size "${hint}".\n` : "If a table lists several sizes, use the first row.\n";
       clearResult();
       running = new AbortController();
       const timeout = setTimeout(() => running.abort("timeout"), limit * 60 * 1000);
@@ -953,7 +1089,7 @@
       setBusy(true);
       statusEl.textContent = "";
       tick();
-      const ask = async (prompt, schema, image = small) => {
+      const ask = async (prompt, schema, image = small, room = {}) => {
         received = 0;
         if (pdfText && image === small) prompt += " Text extracted from the PDF: " + pdfText.slice(0, 4000);
         if (useClaude) {
@@ -977,7 +1113,7 @@
             stream: true,
             think: false,
             format: schema,
-            options: { temperature: 0, num_ctx: 8192, num_predict: big ? 2000 : 800 }, // 답 길이 상한
+            options: { temperature: 0, num_ctx: 8192, num_predict: big ? 2000 : 800, ...room }, // 답 길이 상한
             messages: [{ role: "user", content: prompt, images: [image.toDataURL("image/png").split(",")[1]] }]
           })
         });
@@ -1027,7 +1163,7 @@
           const columns = { d: "column ød (bore)", pcd: "column PCD øC", n: "column N (number of bolt holes)", L: "column L (face to face)", H1: "column H1", H2: "column H2", H3: "column H3", H4: "column H4", A1: "column A1" };
           const found = await ask(
             "This is a valve assembly drawing (mm). Set butterfly to true if it is a butterfly valve (title or parts say BFV, butterfly or disc). " +
-            "Then find the table titled DIMENSIONS and copy the number under each column heading. Use null if a column does not exist.\n" +
+            "Then find the table titled DIMENSIONS and copy the number under each column heading. Use null if a column does not exist.\n" + sizeRow +
             Object.entries(columns).map(([k, t]) => `- ${k}: ${t}`).join("\n"),
             object({ butterfly: { type: "boolean" }, ...Object.fromEntries(Object.keys(columns).map((k) => [k, number])) })
           );
@@ -1053,32 +1189,47 @@
             }
             return;
           }
-          statusEl.textContent = "지원하지 않는 도면입니다.";
+        }
+        if (shape !== "hinge") {
+          // 종류를 가리지 않고, 도면에 그려진 형상을 기본 입체의 조합으로 만듭니다.
+          stage = "형상 읽기 · ";
+          tick();
+          const range = { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2 };
+          const drawn = await ask(
+            "This is an engineering drawing (mm). Rebuild the drawn object as a simple 3D model made of solid parts, whatever kind of equipment it is.\n" +
+            "Describe positions with three words: width = left to right in the front view (0 = main centre line, right is positive). height = bottom to top (0 = bottom of the object, never negative). depth = front to back, seen as up-down in the TOP view or left-right in the SIDE view (0 = main centre line).\n" +
+            "Step 1, in 'views': say briefly which views the sheet has, the main bodies, and for each body its bottom and top height, left and right edge and front and back edge, worked out from the dimensions.\n" +
+            "Step 2, in 'parts': list every main body. width, height, depth are the [start, end] of the space the body occupies, so the model seen from the front, side and top matches the drawing. " +
+            "Bodies that touch in the drawing share an edge value. A round body on the main centre line has width and depth symmetric about 0.\n" +
+            "type: box. cylinder (axis = the direction of its centre line, so an upright cylinder has axis height; its other two ranges are as wide as the outer diameter; d = inner diameter or 0). " +
+            "cone (the other two ranges are the diameter at the low end; d = diameter at the high end). sphere. " +
+            "extrude (flat shape of constant thickness along axis; profile = corner points [u, v] in drawing coordinates, where (u, v) is (width, depth) for axis height, (width, height) for axis depth, (depth, height) for axis width). " +
+            "revolve (profile = closed outline points [radius, position along axis], turned around the axis; its ranges still give the space it occupies). Use d = 0 and an empty profile where not needed.\n" +
+            "Use dimensions written on the drawing. Estimate sizes that are not written from the drawing proportions. Leave out bolts, nuts, small holes, ribs, text, dimension lines and tables.\n" + sizeRow,
+            object({
+              views: { type: "string" },
+              parts: { type: "array", items: object({
+                name: { type: "string" }, type: { type: "string", enum: ["box", "cylinder", "cone", "sphere", "extrude", "revolve"] }, axis: { type: "string", enum: ["width", "height", "depth"] },
+                width: range, height: range, depth: range, d: { type: "number" }, profile: { type: "array", items: { type: "array", items: { type: "number" } } }
+              }) }
+            }), small, { num_ctx: 16384, num_predict: 6000 });
+          const parts = cleanParts(fromExtents(drawn.parts));
+          if (!parts.length) throw new Error("형상을 읽지 못했습니다. 다시 누르거나 다른 AI 를 골라 주세요.");
+          general = { views: String(drawn.views || ""), parts };
+          shapeSel.value = "general";
+          buildMesh();
+          frameGeneral();
+          showGeneralFields();
+          statusEl.textContent = "";
           return;
         }
-        if (!SHAPES[shape]) throw new Error("모델이 형상을 알려주지 않았습니다. 다시 시도해 주세요.");
         shapeSel.value = shape;
         shapeName = SHAPES[shape];
-        const parsed = shape === "hinge"
-          ? await ask(hingePrompt, hingeSchema)
-          : await ask(
-            `This mechanical drawing (mm) shows a ${shape}. Read ONLY dimensions written on the drawing; use null for anything not written. Fill width, depth, height.`,
-            object(Object.fromEntries(Object.keys(basic).map((k) => [k, number])))
-          );
+        const parsed = await ask(hingePrompt, hingeSchema);
         parsed.shape = shape;
         const seconds = Math.round((Date.now() - started) / 1000);
         const valid = (v) => typeof v === "number" && v > 0;
 
-        if (parsed.shape !== "hinge") {
-          const RATIO = { width: 80, depth: 44, height: 24 };
-          const k = scaleOf(Object.keys(basic).map((key) => [parsed[key], RATIO[key]]));
-          if (!k) throw new Error(`치수를 하나도 읽지 못했습니다 (${seconds}초). 다시 시도해 주세요.`);
-          for (const [key, el] of Object.entries(basic)) el.value = valid(parsed[key]) ? parsed[key] : Math.round(RATIO[key] * k * 10) / 10;
-          buildMesh();
-          lastRead = Object.fromEntries(Object.keys(basic).filter((key) => valid(parsed[key])).map((key) => [key, parsed[key]]));
-          statusEl.textContent = "";
-          return;
-        }
         const stack = Array.isArray(parsed.stack) ? parsed.stack : [];
         const found = { ...parsed, seg_end: stack[0], seg_mid: stack[1] };
         // 도면에 직접 적혀 있지 않은 값은 읽은 값으로 계산합니다. 앞뒤가 맞을 때만 씁니다.
@@ -2013,7 +2164,7 @@
     const libForm = document.getElementById("libForm"), libList = document.getElementById("libList"), libStatus = document.getElementById("libStatus");
     const libType = document.getElementById("libType"), libVariant = document.getElementById("libVariant"), libName = document.getElementById("libName");
     const libMemo = document.getElementById("libMemo"), libSubmit = document.getElementById("libSubmit"), libFile = document.getElementById("libFile");
-    const TYPE_NAMES = { hinge: "경첩", flange: "플랜지", extrude_hole: "블록", bracket: "브래킷" };
+    const TYPE_NAMES = { hinge: "경첩", flange: "플랜지", extrude_hole: "블록", bracket: "브래킷", general: "도면 형상" };
     const canUseFolder = "showDirectoryPicker" in window;
     let openedPath = "", overwriteAsk = "";
 
@@ -2047,6 +2198,8 @@
           ...model.knuckles.map((k, i) => ({ name: `너클 ${i + 1}`, type: "tube", center_xz: [0, model.axis], y: [two(k.y0), two(k.y1)], od: k.od, bore: k.bore })),
           ...model.heads.map((h, i) => ({ name: `핀머리 ${i + 1}`, type: "pin_head", y: two(h.y), direction: h.sign, od: h.od, flat: h.flat, fillet: h.fillet }))
         ];
+      } else if (kind === "general") {
+        equipment.parts = general.parts;
       } else if (TYPE_NAMES[kind]) {
         equipment.parts = [{ name: TYPE_NAMES[kind], type: kind, width: Number(wInput.value), depth: Number(dInput.value), height: Number(hInput.value) }];
       }
@@ -2073,7 +2226,7 @@
           not_read: Object.keys(values).filter((k) => !(k in read))
         },
         hierarchy: hierarchyOf(kind),
-        state: { marks: marksNow(kind), kind, valve: kind === "valve" ? valve : null, hinge: kind === "hinge" ? values : null, overrides, basic: values }
+        state: { marks: marksNow(kind), kind, valve: kind === "valve" ? valve : null, hinge: kind === "hinge" ? values : null, overrides, basic: values, general: kind === "general" ? general : null }
       };
     }
 
@@ -2227,10 +2380,13 @@
         if (state.kind === "hinge") {
           for (const [key, el] of Object.entries(hingeInputs)) el.value = state.hinge?.[key] ?? "";
           overrides = state.overrides || {};
+        } else if (state.kind === "general") {
+          general = { views: state.general?.views || "", parts: cleanParts(state.general?.parts) };
         } else {
           wInput.value = state.basic.width; dInput.value = state.basic.depth; hInput.value = state.basic.height;
         }
         buildMesh();
+        if (state.kind === "general") { frameGeneral(); showGeneralFields(); }
       }
       if (state.kind === "hinge") for (const [key, el] of Object.entries(hingeInputs)) mark(el, state.marks?.[key]);
       lastRead = data.dimensions?.read_by_ai || {};
@@ -2489,7 +2645,7 @@
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 정밀 AI
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 모든 도면
   </footer>
 </body>
 </html>
