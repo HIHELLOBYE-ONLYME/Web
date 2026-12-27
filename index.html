@@ -667,7 +667,7 @@
       const triple = (v) => Array.from({ length: 3 }, (_, i) => (num(v?.[i]) ? v[i] : 0));
       return (Array.isArray(list) ? list : []).slice(0, 200).map((part) => ({
         name: String(part?.name || "부품").slice(0, 40), type: part?.type, axis: ["x", "y", "z"].includes(part?.axis) ? part.axis : "z",
-        center: triple(part?.center), size: triple(part?.size).map(Math.abs),
+        center: triple(part?.center), size: triple(part?.size).map(Math.abs), tilt: num(part?.tilt) ? part.tilt : 0,
         profile: (Array.isArray(part?.profile) ? part.profile : []).filter((q) => num(q?.[0]) && num(q?.[1])).map((q) => q.slice(0, 3))
       })).filter(({ type, size: [a, b, c], profile }) =>
         type === "box" ? a > 0 && b > 0 && c > 0 : type === "cylinder" ? a > 0 && c > 0 : type === "cone" ? (a > 0 || b > 0) && c > 0
@@ -738,6 +738,7 @@
         const color = i === generalPick ? 0xfde047 : PART_COLORS[i % PART_COLORS.length];
         const mesh = new THREE.Mesh(partGeometry(part), new THREE.MeshStandardMaterial({ color, metalness: 0.2, roughness: 0.55, flatShading: true, side: THREE.DoubleSide, ...BEHIND }));
         mesh.position.set(...part.center);
+        mesh.rotation.y = ((part.tilt || 0) * Math.PI) / 180; // 정면도에서 기울어진 정도: +Z 가 +X 쪽으로
         if (wireframe) edgesOnly(mesh);
         else mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 25), new THREE.LineBasicMaterial({ color: 0x0b1220 })));
         group.add(mesh);
@@ -1611,7 +1612,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
     }
 
     // 부품이 X, Y, Z 로 차지하는 범위
-    function partExtent({ type, axis, center, size: [a, b, c], profile }) {
+    function partExtent({ type, axis, center, size: [a, b, c], tilt = 0 }) {
       const at = "xyz".indexOf(axis);
       const half = [0, 1, 2].map((i) => {
         if (type === "box") return [a, b, c][i] / 2;
@@ -1620,6 +1621,18 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         const across = type === "cone" ? Math.max(a, b) : a;
         return (i === at ? c : across) / 2;
       });
+      if (tilt && type !== "sphere") { // 기울어진 부품이 X, Z 로 차지하는 폭
+        const cos = Math.cos((tilt * Math.PI) / 180), sin = Math.sin((tilt * Math.PI) / 180);
+        const turned = (v) => [v[0] * cos + v[2] * sin, v[1], -v[0] * sin + v[2] * cos];
+        if (type === "box") {
+          const u = turned([a / 2, 0, 0]), w = turned([0, 0, c / 2]);
+          [0, 2].forEach((i) => (half[i] = Math.abs(u[i]) + Math.abs(w[i])));
+        } else {
+          const d = turned([0, 1, 2].map((i) => (i === at ? 1 : 0)));
+          const long = type === "torus" ? b : c, across = type === "torus" ? a : type === "cone" ? Math.max(a, b) : a;
+          [0, 2].forEach((i) => (half[i] = (Math.abs(d[i]) * long) / 2 + (Math.sqrt(Math.max(0, 1 - d[i] * d[i])) * across) / 2));
+        }
+      }
       return center.map((v, i) => [v - half[i], v, v + half[i]]);
     }
     // 도면 치수마다, 그 치수의 양 끝에 실제로 부품의 면이나 중심이 있는지 확인합니다.
@@ -1653,6 +1666,15 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       try {
         const region = pickRegion();
         const images = [(await regionSheet(region, true)).sheet];
+        // 선택 안의 도면 부분을 크게 다시 그려 함께 보냅니다 (작은 형상과 치수 기호).
+        const whole = await regionSheet(region), found = findViews(whole.sheet)[2];
+        let zoomed = false;
+        if (found && (found[2] - found[0]) * (found[3] - found[1]) < whole.sheet.width * whole.sheet.height * 0.6) {
+          const [x, y] = region, pad = 0.04 * Math.max(found[2] - found[0], found[3] - found[1]);
+          images.push((await regionSheet([x + Math.max(0, found[0] - pad) / whole.zoom, y + Math.max(0, found[1] - pad) / whole.zoom,
+            x + Math.min(whole.sheet.width, found[2] + pad) / whole.zoom, y + Math.min(whole.sheet.height, found[3] + pad) / whole.zoom], true)).sheet);
+          zoomed = true;
+        }
         if (picked) images.push(preview); // 선택 밖의 표나 주석도 볼 수 있게
         const object = (properties) => ({ type: "object", properties, required: Object.keys(properties) });
         const list = (items) => ({ type: "array", items }), text = { type: "string" }, number = { type: "number" };
@@ -1660,24 +1682,31 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         const schema = object({
           equipment: text, size_used: text,
           dimensions: list(object({ letter: text, value: number, meaning: text })),
-          parts: list(object({ name: text, type: { type: "string", enum: ["box", "cylinder", "cone", "dish", "torus"] }, axis, center: list(number), size: list(number) })),
+          parts: list(object({ name: text, type: { type: "string", enum: ["box", "cylinder", "cone", "dish", "torus"] }, axis, center: list(number), size: list(number), tilt: number })),
           checks: list(object({ letter: text, value: number, axis, from: number, to: number })),
           note: text
         });
         const hint = document.getElementById("sizeHint").value.trim();
         const learnedText = dir ? await learned(dir).catch(() => "") : "";
         const prompt = "You read a mechanical equipment drawing (often a catalogue page) and build a 3D model of it for a marine CAD catalogue (AVEVA Marine), so shape, part positions and stated dimensions matter.\n" +
-          "Image 1 is the area the user selected: model exactly the product drawn there." + (picked ? " Image 2 is the whole page; use it only for tables, labels and notes that belong to that product." : "") + "\n" +
+          "Image 1 is the area the user selected: model exactly the product drawn there." + (zoomed ? " Image 2 is the drawing views of that selection, enlarged." : "") +
+          (picked ? " The last image is the whole page; use it only for tables, labels and notes that belong to that product." : "") + "\n" +
           "Steps:\n1. Identify the equipment type and what each view shows.\n" +
           "2. List every dimension written on the drawing or in its table, in mm. " + (hint ? `Use the table row for size "${hint}". ` : "If the table has several sizes, use the first data row. ") +
           "Copy written values exactly; never estimate a value that is written. Say which row in size_used.\n" +
+          "A merged table cell applies to every row it spans, even though its text appears on only one line of the PDF text; check the picture for cell borders. A dash means the part or dimension does not exist for that size. " +
+          "If the drawing gives only letters and no values anywhere, say so in note, keep the proportions of the drawing and return no checks.\n" +
+          "If there are several drawings for variants (screw, clamp, flange type; with or without handwheel or positioner), build the one whose table you use and say which.\n" +
           "3. Build the model from these primitives only. size is: box [x, y, z]. cylinder [outer diameter, bore diameter or 0, length] along axis. " +
           "cone [diameter at the low end, diameter at the high end, length] along axis. dish (domed cap) [base diameter, 0 to point toward +axis or 1 to point toward -axis, height]. " +
-          "torus (handwheel rim) [outer diameter, tube diameter, 0], axis = axis of the ring. center is [x, y, z] of the middle of the part.\n" +
+          "torus (handwheel rim) [outer diameter, tube diameter, 0], axis = axis of the ring. center is [x, y, z] of the middle of the part. " +
+          "tilt is 0 except for inclined parts (Y-type angle seat valve bonnet and actuator): degrees in the first front view, positive turns +Z toward +X; a tilted part is turned about its own center.\n" +
           "Coordinates in mm: X to the right in the first front view, Y depth (negative = toward the viewer of that view), Z up. The origin is where the main vertical axis meets the pipe or flange centre line, or the bottom if there is none.\n" +
           "Read the pipe axis from the views (the view that shows the bore face-on looks along the pipe). Sizes that are not written: measure them from the drawing using the scale that the written dimensions give.\n" +
           "Rules: main bodies, flanges with visible thickness, necks, yokes (a frame joined top and bottom, open in the middle, with a cylinder inside), actuator housings with their steps, covers and handwheels (torus, hub and spokes) must all appear. " +
           "Connected parts touch. Leave out bolts, nuts, minor holes and ribs. Each small side-mounted device (positioner, regulator, gauges) is one box. Part names in Korean.\n" +
+          "Use every view: a shape that is round in one view is a cylinder, dish or torus even if another view shows a rectangle. A pneumatic diaphragm actuator is a wide flat cylinder with a joint rim (a slightly larger thin cylinder). " +
+          "A rack-and-pinion or scotch-yoke actuator is a horizontal body with end caps along one axis and a shaft boss. A pipe flange is a thin wide cylinder; a tri-clamp end is a thin ferrule disc.\n" +
           "4. For each written dimension that the shape can show (not bolt holes or counts), add a check: the axis and the two model coordinates it spans, with part faces or centres exactly on both.\n" +
           "In note, say in Korean what you could not read or had to assume.\n" +
           (learnedText ? "Notes from the user about earlier drawings (follow them where they apply):\n" + learnedText + "\n" : "") +
@@ -3301,7 +3330,9 @@ Rules:
         }
       } catch {}
       const notes = (await readText(dir, "notes.txt")).slice(0, 4000);
-      return notes + (fixes.length ? "\nDimensions the user corrected by hand:\n" + fixes.join("\n") : "");
+      let catalog = "";
+      try { catalog = "\n" + (await readText(dir, "catalog-notes.txt")).slice(0, 8000); } catch {} // 업로드 파일이 넣어 주는 카탈로그별 메모
+      return notes + catalog + (fixes.length ? "\nDimensions the user corrected by hand:\n" + fixes.join("\n") : "");
     }
     const saveRecord = async (dir) => writeFile(await dir.getDirectoryHandle("records", { create: true }), `${record.stamp}.json`, JSON.stringify(record.data, null, 2));
     // 해석 결과(부품 목록과 화면 그림)를 남깁니다. 실패해도 해석 결과에는 영향이 없습니다.
@@ -3698,7 +3729,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 Claude 해석
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 카탈로그 반영
   </footer>
 </body>
 </html>
