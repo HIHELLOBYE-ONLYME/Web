@@ -90,11 +90,13 @@
           <button id="pageNext" type="button" aria-label="다음 페이지" class="rounded-lg border border-black/15 bg-white px-3 py-1 hover:bg-black/5 active:scale-95 disabled:opacity-40">▶</button>
         </div>
 
-        <button id="traceOpen" type="button" class="w-full rounded-lg bg-[#0071e3] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0077ed] active:scale-95">도면 선으로 3D 만들기 (AI 없이)</button>
-        <button id="traceManual" type="button" class="mt-1 w-full rounded-lg px-3 py-1 text-[11px] text-neutral-500 underline hover:text-neutral-800">결과가 다르면 영역 직접 지정</button>
+        <button id="analyzeBtn" type="button" class="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0071e3] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[#0062c4] active:scale-95"><span id="analyzeSpinner" class="hidden h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white"></span><span id="analyzeLabel">도면 해석</span></button>
+        <div id="analyzeStatus" role="status" class="text-[11px] text-[#6e6e73] empty:hidden"></div>
         <button id="compareOpen" type="button" class="w-full rounded-lg border border-black/15 bg-white px-3 py-1.5 text-xs font-medium hover:bg-black/5 active:scale-95">도면에 3D 겹쳐 보기</button>
 
-        <div class="space-y-2 rounded-xl border border-black/10 bg-white p-3 text-xs">
+        <details class="rounded-xl border border-black/10 bg-white p-3 text-xs">
+          <summary class="cursor-pointer text-[#6e6e73]">AI 설정</summary>
+          <div class="mt-2 space-y-2">
           <input id="ollamaModel" type="hidden" value="qwen2.5vl:7b" />
           <select id="aiEngine" aria-label="도면을 읽을 AI" class="w-full rounded-lg border border-black/15 bg-white px-2 py-1.5">
             <option value="local">내 PC의 AI (빠름)</option>
@@ -111,9 +113,8 @@
               <p class="text-[11px] text-[#6e6e73]">AI를 돌리는 내 PC에서는 비워 두세요.</p>
             </div>
           </details>
-          <button id="analyzeBtn" type="button" class="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0071e3] px-3 py-1.5 font-medium text-white transition hover:bg-[#0062c4] active:scale-95"><span id="analyzeSpinner" class="hidden h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white"></span><span id="analyzeLabel">도면 해석</span></button>
-          <div id="analyzeStatus" role="status" class="text-[11px] text-[#6e6e73] empty:hidden"></div>
-        </div>
+          </div>
+        </details>
 
         <div id="basicFields" class="hidden">
           <label class="space-y-1">
@@ -171,15 +172,12 @@
         <span id="viewPageName" class="min-w-24 text-center"></span>
         <button id="viewNext" type="button" aria-label="다음 페이지" class="rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10 active:scale-95 disabled:opacity-30">▶</button>
       </div>
-      <span id="traceStep" class="hidden rounded-lg bg-[#fde047] px-3 py-1 font-medium text-black"></span>
-      <button id="traceNoSide" type="button" class="hidden rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10 active:scale-95">측면도 없이 만들기</button>
       <span class="ml-auto text-white/50">휠 확대 · 끌어서 이동</span>
       <button id="viewFit" type="button" class="rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10 active:scale-95 disabled:opacity-30">화면에 맞춤</button>
       <button id="viewClose" type="button" class="rounded-lg bg-[#0071e3] px-4 py-1 font-medium text-white hover:bg-[#0077ed] active:scale-95">선택하기</button>
     </div>
     <div id="viewStage" class="relative flex-1 cursor-grab touch-none select-none overflow-hidden">
       <canvas id="viewCanvas" class="absolute left-0 top-0 origin-top-left bg-white"></canvas>
-      <div id="traceRect" class="pointer-events-none absolute hidden border-2 border-[#dc2626] bg-[#dc2626]/10"></div>
     </div>
   </div>
 
@@ -1081,38 +1079,41 @@
       pageView.classList.replace("hidden", "flex");
       drawView();
     });
-    // 선 따기: 정면도, 측면도를 차례로 끌어서 감쌉니다.
-    let tracing = null, drawingBox = null;
-    const traceRect = document.getElementById("traceRect");
-    function showStep() {
-      const step = document.getElementById("traceStep");
-      step.classList.toggle("hidden", !tracing);
-      step.textContent = !tracing ? "" : tracing.front ? "② 측면도를 끌어서 감싸세요 (치수선은 빼고)" : "① 정면도를 끌어서 감싸세요 (치수선은 빼고)";
-      document.getElementById("traceNoSide").classList.toggle("hidden", !tracing?.front);
-      viewStage.style.cursor = tracing ? "crosshair" : "";
-      if (!tracing?.front) traceRect.classList.add("hidden");
-    }
-    const closeView = () => { pageView.classList.replace("flex", "hidden"); tracing = null; drawingBox = null; showStep(); };
-    function stagePoint(e) {
-      const box = viewStage.getBoundingClientRect();
-      return [e.clientX - box.left, e.clientY - box.top];
-    }
-    function drawRect([x0, y0], [x1, y1]) {
-      Object.assign(traceRect.style, { left: `${Math.min(x0, x1)}px`, top: `${Math.min(y0, y1)}px`, width: `${Math.abs(x1 - x0)}px`, height: `${Math.abs(y1 - y0)}px` });
-      traceRect.classList.remove("hidden");
-    }
-    // 화면에서 끈 사각형을 도면의 픽셀 좌표로 바꿉니다.
-    const toSheet = (a, b) => {
-      const x = [a[0], b[0]].map((v) => Math.max(0, Math.min(preview.width, (v - viewX) / viewZoom))).sort((p, q) => p - q);
-      const y = [a[1], b[1]].map((v) => Math.max(0, Math.min(preview.height, (v - viewY) / viewZoom))).sort((p, q) => p - q);
-      return [x[0], y[0], x[1], y[1]];
-    };
+    const closeView = () => pageView.classList.replace("flex", "hidden");
     // 도면 전체에서 정면도와 측면도를 찾습니다 (긴 변 2400px).
     function findViews(canvas) {
       const W = canvas.width, H = canvas.height, d = canvas.getContext("2d").getImageData(0, 0, W, H).data;
       const ink = new Uint8Array(W * H);
       for (let i = 0; i < W * H; i++) ink[i] = d[i * 4] < 236 ? 1 : 0;
 
+      // 0) 표 지우기: 폭이 같은 긴 가로줄 4개 이상에 세로줄 3개 이상이 지나가는 곳입니다.
+      const rows = [];
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          if (!ink[y * W + x]) continue;
+          let e = x;
+          for (let k = x + 1; k < W && k - e <= 3; k++) if (ink[y * W + k]) e = k;
+          if (e - x > W * 0.35) {
+            let t = rows.find((r) => Math.abs(r.x0 - x) < W * 0.02 && Math.abs(r.x1 - e) < W * 0.02 && y - r.ys.at(-1) < H * 0.12);
+            if (!t) rows.push((t = { x0: x, x1: e, ys: [] }));
+            if (!t.ys.length || y - t.ys.at(-1) > 6) t.ys.push(y);
+            else t.ys[t.ys.length - 1] = y;
+          }
+          x = e;
+        }
+      }
+      for (const t of rows) {
+        if (t.ys.length < 4) continue;
+        const top = t.ys[0], bottom = t.ys.at(-1);
+        let posts = 0, last = -9;
+        for (let x = Math.max(0, t.x0 - 3); x <= Math.min(W - 1, t.x1 + 3); x++) {
+          let n = 0;
+          for (let y = top; y <= bottom; y++) n += ink[y * W + x];
+          if (n > (bottom - top) * 0.6) { if (x - last > 6) posts++; last = x; }
+        }
+        if (posts < 3) continue;
+        for (let y = Math.max(0, top - Math.round(H * 0.012)); y <= Math.min(H - 1, bottom + 6); y++) ink.fill(0, y * W + Math.max(0, t.x0 - 6), y * W + Math.min(W, t.x1 + 7));
+      }
       // 1) 치수선 지우기: 긴 가로·세로줄 가운데 양 끝에 화살촉이 있는 것.
       const runs = [];
       const erase = [], minRun = Math.round(Math.max(W, H) * 0.035);
@@ -1120,17 +1121,19 @@
         const N = flat ? W : H, M = flat ? H : W;
         const at = (i, j) => (i >= 0 && i < N && j >= 0 && j < M ? ink[flat ? j * W + i : i * W + j] : 0);
         // 화살촉: 줄 끝 가까이에서 줄의 위아래 양쪽으로 조금 벌어진 점이 있습니다.
-        const arrow = (end, j, step) => {
+        const arrow = (end, j, step, half) => {
           // 줄 자체의 굵기(가운데 쪽에서 잰 값)보다 두꺼워지는 곳이 화살촉입니다.
           const width = (i, dir) => { let n = 0; while (n < 14 && at(i, j + dir * (n + 1))) n++; return n; };
           const far = (dir) => Math.min(...[30, 37, 44].map((k) => width(end + step * k, dir)));
           const a0 = far(-1), b0 = far(1);
-          let up = 0;
-          for (let k = 4; k <= 18; k++) {
+          let up = 0, left = 0, right = 0; // 작게 그려진 도면은 화살촉이 한쪽만 남기도 합니다.
+          for (let k = 4; k <= 24; k++) {
             const a = width(end + step * k, -1), b = width(end + step * k, 1);
             if (a > a0 && b > b0 && a + b >= a0 + b0 + 3 && a <= 12 && b <= 12) up++;
+            if (a >= a0 + 3 && a <= 12 && b <= b0 + 1) left++;
+            if (b >= b0 + 3 && b <= 12 && a <= a0 + 1) right++;
           }
-          return up >= 3;
+          return up >= 3 || (half && ((left >= 6 && left <= 18) || (right >= 6 && right <= 18)));
         };
         const crosses = (end, j) => [-4, -2, 0, 2, 4].some((o) => {
           let a = 0, b = 0;
@@ -1149,7 +1152,8 @@
               const head = arrow(i, j, 1) || arrow(i + 8, j, 1) || arrow(i - 8, j, 1), tail = arrow(e, j, -1) || arrow(e - 8, j, -1) || arrow(e + 8, j, -1);
               // 한쪽 화살촉만 보여도 반대쪽 끝이 보조선에 닿아 있으면 치수선입니다.
               const long = e - i >= minRun * 2.3;
-if ((head && tail) || (long && ((head && crosses(e, j)) || (tail && crosses(i, j))))) erase.push([flat, i, e, j]);
+const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, j, 1, true), arrow(e, j, -1, true) || arrow(e - 8, j, -1, true) || arrow(e + 8, j, -1, true)];
+              if ((long && faint[0] && faint[1]) || (head && tail) || (long && ((head && crosses(e, j)) || (tail && crosses(i, j))))) erase.push([flat, i, e, j]);
             }
             i = e + 1;
           }
@@ -1204,40 +1208,73 @@ if ((head && tail) || (long && ((head && crosses(e, j)) || (tail && crosses(i, j
         }
       }
       const area = (g) => (g.x1 - g.x0) * (g.y1 - g.y0);
-      const views = groups.sort((a, b) => area(b) - area(a)).filter((g) => area(g) > area(groups[0]) * 0.15);
-      if (!views.length) return [null, null];
+      const tall = Math.max(0, ...groups.map((g) => g.y1 - g.y0)); // 제목 글처럼 납작한 덩어리는 뷰가 아닙니다.
+      const views = groups.filter((g) => g.y1 - g.y0 > tall * 0.35).sort((a, b) => area(b) - area(a)).filter((g, i, all) => area(g) > area(all[0]) * 0.15);
+      if (!views.length) return [null, null, null];
       const level = (a, b) => Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > (a.y1 - a.y0) * 0.5; // 같은 높이에 나란히
       const pair = views.slice(1).find((v) => level(views[0], v));
       const [front, side] = !pair ? [views[0], null] : [views[0], pair].sort((a, b) => b.x1 - b.x0 - (a.x1 - a.x0));
       const box = (g) => g && [Math.max(0, g.x0 - 3), Math.max(0, g.y0 - 3), Math.min(W, g.x1 + 4), Math.min(H, g.y1 + 4)];
-      return [box(front), box(side)];
+      const all = [Math.min(...views.map((v) => v.x0)), Math.min(...views.map((v) => v.y0)), Math.max(...views.map((v) => v.x1)), Math.max(...views.map((v) => v.y1))];
+      return [box(front), box(side), all];
     }
-    // front, side 를 주지 않으면 자동으로 찾습니다.
-    function buildTrace(front, side) {
-      const k = 2400 / Math.max(preview.width, preview.height); // 선 따기는 긴 변 2400px 에서 합니다.
+    // 도면의 일부(preview 픽셀 좌표)를 긴 변 2400px 로 다시 그립니다. PDF 는 원본에서 그려서 선이 선명합니다.
+    async function regionSheet([x0, y0, x1, y1]) {
+      const zoom = 2400 / Math.max(x1 - x0, y1 - y0);
       const sheet = document.createElement("canvas");
-      sheet.width = Math.round(preview.width * k);
-      sheet.height = Math.round(preview.height * k);
-      const g = sheet.getContext("2d");
+      sheet.width = Math.round((x1 - x0) * zoom);
+      sheet.height = Math.round((y1 - y0) * zoom);
+      const g = sheet.getContext("2d", { willReadFrequently: true });
       g.fillStyle = "#fff";
       g.fillRect(0, 0, sheet.width, sheet.height);
-      g.drawImage(preview, 0, 0, sheet.width, sheet.height);
-      try {
-        let boxes = [front, side].map((box) => box && box.map((v) => v * k));
-        if (!front) {
-          boxes = findViews(sheet);
-          if (!boxes[0]) throw new Error("뷰를 찾지 못했습니다. '영역 직접 지정'을 눌러 주세요.");
-          const [a, b] = boxes;
-          if (b && b[0] > a[0]) { // 오른쪽에 놓인 측면도는 앞쪽이 왼쪽이라 좌우를 뒤집습니다.
-            const w = b[2] - b[0], h = b[3] - b[1], cut = document.createElement("canvas");
-            cut.width = w; cut.height = h;
-            cut.getContext("2d").drawImage(sheet, b[0], b[1], w, h, 0, 0, w, h);
-            g.save(); g.translate(b[0] + w, b[1]); g.scale(-1, 1); g.drawImage(cut, 0, 0); g.restore();
+      if (pdfDoc) {
+        const page = await pdfDoc.getPage(Number(pageSelect.value) || 1);
+        const base = page.getViewport({ scale: 1 });
+        const scale = (2400 / Math.max(base.width, base.height)) * zoom;
+        await page.render({ canvasContext: g, viewport: page.getViewport({ scale, offsetX: -x0 * zoom, offsetY: -y0 * zoom }) }).promise;
+      } else g.drawImage(preview, x0, y0, x1 - x0, y1 - y0, 0, 0, sheet.width, sheet.height);
+      return { sheet, g, zoom };
+    }
+    // 테두리를 두른 제작 도면인지 (네 변 가까이에 종이를 가로지르는 긴 선). 뷰와 표가 많아 선 따기 대신 AI 가 읽습니다.
+    function framed(canvas) {
+      const W = canvas.width, H = canvas.height, d = canvas.getContext("2d").getImageData(0, 0, W, H).data;
+      const line = (flat, from, to) => {
+        const N = flat ? W : H, M = flat ? H : W;
+        for (let j = Math.floor(M * from); j < M * to; j++) {
+          let run = 0, miss = 0;
+          for (let i = 0; i < N; i++) {
+            if (d[(flat ? j * W + i : i * W + j) * 4] < 236) { run += miss + 1; miss = 0; if (run > N * 0.8) return true; }
+            else if (++miss > 3) run = miss = 0;
           }
+        }
+        return false;
+      };
+      return line(true, 0, 0.12) && line(true, 0.88, 1) && line(false, 0, 0.12) && line(false, 0.88, 1);
+    }
+    // 정면도와 측면도를 찾아 만듭니다. 만들면 true 를 돌려줍니다.
+    async function buildTrace() {
+      try {
+        // 먼저 종이 전체에서 표와 제목을 뺀 그림 부분을 찾습니다.
+        const whole = await regionSheet([0, 0, preview.width, preview.height]);
+        if (framed(whole.sheet)) return false;
+        const found = findViews(whole.sheet)[2];
+        if (!found) return false;
+        const pad = Math.max(found[2] - found[0], found[3] - found[1]) * 0.03;
+        let region = [(found[0] - pad) / whole.zoom, (found[1] - pad) / whole.zoom, (found[2] + pad) / whole.zoom, (found[3] + pad) / whole.zoom];
+        region = [Math.max(0, region[0]), Math.max(0, region[1]), Math.min(preview.width, region[2]), Math.min(preview.height, region[3])];
+        const { sheet, g } = await regionSheet(region);
+        const boxes = findViews(sheet).slice(0, 2);
+        if (!boxes[0]) return false;
+        const [a, b] = boxes;
+        if (b && b[0] > a[0]) { // 오른쪽에 놓인 측면도는 앞쪽이 왼쪽이라 좌우를 뒤집습니다.
+          const w = b[2] - b[0], h = b[3] - b[1], cut = document.createElement("canvas");
+          cut.width = w; cut.height = h;
+          cut.getContext("2d").drawImage(sheet, b[0], b[1], w, h, 0, 0, w, h);
+          g.save(); g.translate(b[0] + w, b[1]); g.scale(-1, 1); g.drawImage(cut, 0, 0); g.restore();
         }
         const [f, t] = boxes.map((box) => box && silhouette(sheet, box));
         const parts = cleanParts(traceParts(f, t, 1));
-        if (!parts.length) throw new Error("윤곽을 찾지 못했습니다. 형상 전체를 다시 감싸 주세요.");
+        if (!parts.length) return false;
         clearResult();
         general = { views: "도면 선", parts };
         shapeSel.value = "general";
@@ -1245,27 +1282,28 @@ if ((head && tail) || (long && ((head && crosses(e, j)) || (tail && crosses(i, j
         frameGeneral();
         showGeneralFields();
         document.getElementById("generalBox").open = true;
-        const used = front ? "" : boxes[1] ? "정면도와 측면도를 자동으로 찾았습니다. " : "정면도만 찾았습니다. ";
+        const used = boxes[1] ? "정면도와 측면도를 찾았습니다. " : "정면도만 찾았습니다. ";
         statusEl.textContent = `${used}'전체 높이'에 실제 높이를 넣으면 mm 크기가 됩니다.`;
+        return true;
       } catch (err) {
-        statusEl.textContent = `선으로 만들지 못했습니다: ${err.message}`;
+        console.warn(err);
+        return false;
       }
     }
-    document.getElementById("traceOpen").addEventListener("click", (e) => {
+    // '도면 해석' 하나로: 먼저 도면 선을 따고, 뷰를 못 찾을 때만 AI 에게 맡깁니다.
+    async function interpret() {
       if (!sourceFile || !preview.width) return (statusEl.textContent = "먼저 도면을 불러오세요.");
-      const button = e.currentTarget, label = button.textContent;
-      button.disabled = true;
-      button.textContent = "만드는 중 …";
-      setTimeout(() => { buildTrace(null, null); button.disabled = false; button.textContent = label; }, 30);
-    });
-    document.getElementById("traceManual").addEventListener("click", () => {
-      if (!sourceFile || !preview.width) return (statusEl.textContent = "먼저 도면을 불러오세요.");
-      tracing = {};
-      pageView.classList.replace("hidden", "flex");
-      drawView();
-      showStep();
-    });
-    document.getElementById("traceNoSide").addEventListener("click", () => { const { front } = tracing; closeView(); buildTrace(front, null); });
+      clearResult();
+      setBusy(true);
+      analyzeBtn.disabled = true;
+      await new Promise((done) => setTimeout(done, 30));
+      const made = await buildTrace();
+      setBusy(false);
+      analyzeBtn.disabled = false;
+      if (made) return;
+      statusEl.textContent = "AI 로 읽습니다.";
+      await analyze();
+    }
     const turnPage = (button) => { button.click(); syncViewBar(); };
     viewPrev.addEventListener("click", () => turnPage(pagePrev));
     viewNext.addEventListener("click", () => turnPage(pageNext));
@@ -1282,19 +1320,7 @@ if ((head && tail) || (long && ((head && crosses(e, j)) || (tail && crosses(i, j
     }, { passive: false });
     viewStage.addEventListener("pointerdown", (e) => {
       viewStage.setPointerCapture(e.pointerId);
-      if (tracing && e.button === 0) drawingBox = stagePoint(e);
-      else viewGrab = [e.clientX - viewX, e.clientY - viewY];
-    });
-    viewStage.addEventListener("pointermove", (e) => { if (drawingBox) drawRect(drawingBox, stagePoint(e)); });
-    viewStage.addEventListener("pointerup", (e) => {
-      if (!drawingBox) return;
-      const box = toSheet(drawingBox, stagePoint(e));
-      drawingBox = null;
-      if (box[2] - box[0] < preview.width * 0.03 || box[3] - box[1] < preview.height * 0.03) return traceRect.classList.add("hidden");
-      if (!tracing.front) { tracing.front = box; showStep(); traceRect.classList.add("hidden"); return; }
-      const { front } = tracing;
-      closeView();
-      buildTrace(front, box);
+      viewGrab = [e.clientX - viewX, e.clientY - viewY];
     });
     viewStage.addEventListener("pointermove", (e) => { if (viewGrab) { viewX = e.clientX - viewGrab[0]; viewY = e.clientY - viewGrab[1]; placeView(); } });
     for (const type of ["pointerup", "pointercancel"]) viewStage.addEventListener(type, () => { viewGrab = null; });
@@ -1700,7 +1726,7 @@ if ((head && tail) || (long && ((head && crosses(e, j)) || (tail && crosses(i, j
         setBusy(false);
       }
     }
-    analyzeBtn.addEventListener("click", () => (running ? running.abort("cancel") : analyze()));
+    analyzeBtn.addEventListener("click", () => (running ? running.abort("cancel") : interpret()));
 
     new ResizeObserver(() => {
       if (!cadEl.classList.contains("hidden")) resizeViewport();
@@ -3065,7 +3091,7 @@ if ((head && tail) || (long && ((head && crosses(e, j)) || (tail && crosses(i, j
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 뷰 자동 찾기
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 버튼 하나
   </footer>
 </body>
 </html>
