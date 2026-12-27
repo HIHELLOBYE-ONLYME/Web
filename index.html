@@ -659,7 +659,7 @@
     const PART_COLORS = [0x2563eb, 0x64748b, 0x7c3aed, 0x0f766e, 0xb45309, 0x475569, 0x0369a1, 0x9f1239];
     const SIZE_NAMES = {
       box: ["가로 X", "세로 Y", "높이 Z"], cylinder: ["지름", "안지름", "길이"], cone: ["시작 지름", "끝 지름", "길이"],
-      sphere: ["지름"], extrude: [null, null, "두께"], revolve: [], loft: []
+      sphere: ["지름"], dish: ["지름", null, "높이"], torus: ["바깥 지름", "단면 지름", null], extrude: [null, null, "두께"], revolve: [], loft: []
     };
     // 값이 모자라거나 크기가 없는 부품은 버립니다.
     function cleanParts(list) {
@@ -671,7 +671,7 @@
         profile: (Array.isArray(part?.profile) ? part.profile : []).filter((q) => num(q?.[0]) && num(q?.[1])).map((q) => q.slice(0, 3))
       })).filter(({ type, size: [a, b, c], profile }) =>
         type === "box" ? a > 0 && b > 0 && c > 0 : type === "cylinder" ? a > 0 && c > 0 : type === "cone" ? (a > 0 || b > 0) && c > 0
-          : type === "sphere" ? a > 0 : type === "extrude" ? c > 0 && profile.length > 2 : type === "revolve" ? profile.length > 2 : type === "loft" ? profile.length > 1 : false);
+          : type === "sphere" ? a > 0 : type === "dish" ? a > 0 && c > 0 : type === "torus" ? b > 0 && b < a : type === "extrude" ? c > 0 && profile.length > 2 : type === "revolve" ? profile.length > 2 : type === "loft" ? profile.length > 1 : false);
     }
     // AI 는 부품마다 X·Y·Z 의 시작과 끝을 답합니다 (중심·크기보다 도면에서 읽기 쉽습니다).
     function fromExtents(list) {
@@ -695,6 +695,15 @@
       const lathe = (points) => new THREE.LatheGeometry([...points, points[0]].map(([r, h]) => new THREE.Vector2(Math.max(0, r), h)), sides);
       if (type === "box") return new THREE.BoxGeometry(a, b, c);
       if (type === "sphere") return new THREE.SphereGeometry(a / 2, sides, Math.max(6, sides / 2));
+      if (type === "torus") {
+        const geo = new THREE.TorusGeometry((a - b) / 2, b / 2, 8, Math.max(12, sides));
+        return axis === "x" ? geo.rotateY(Math.PI / 2) : axis === "y" ? geo.rotateX(Math.PI / 2) : geo;
+      }
+      if (type === "dish") {
+        const dome = Array.from({ length: 6 }, (_, i) => [(a / 2) * Math.cos((i * Math.PI) / 10), -c / 2 + c * Math.sin((i * Math.PI) / 10)]);
+        const geo = lathe([[0, -c / 2], ...dome]);
+        return along(b === 1 ? geo.rotateX(Math.PI) : geo);
+      }
       if (type === "cone") return along(new THREE.CylinderGeometry(b / 2, a / 2, c, sides));
       if (type === "cylinder") {
         if (!(b > 0 && b < a)) return along(new THREE.CylinderGeometry(a / 2, a / 2, c, sides));
@@ -1295,6 +1304,13 @@
       const ink = new Uint8Array(W * H);
       for (let i = 0; i < W * H; i++) ink[i] = d[i * 4] < 236 ? 1 : 0;
 
+      // 짙은 머리줄이 있는 카탈로그 표: 머리줄부터 아래는 도면이 아닙니다.
+      for (let y = Math.round(H * 0.25), band = 0; y < H; y++) {
+        let n = 0;
+        for (let x = 0; x < W; x++) if (d[(y * W + x) * 4 + 1] < 90) n++;
+        band = n > W * 0.45 ? band + 1 : 0;
+        if (band > H * 0.012) { ink.fill(0, Math.max(0, y - band - 3) * W); break; }
+      }
       // 선 굵기(가운데값). 작은 영역을 크게 확대하면 선과 화살촉이 함께 굵어집니다.
       const thickness = new Array(41).fill(0);
       for (let x = 0; x < W; x += 3) for (let y = 0, r = 0; y < H; y++) if (ink[y * W + x]) r++; else { if (r > 0 && r <= 40) thickness[r]++; r = 0; }
@@ -1438,7 +1454,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       return Object.assign([box(front), box(side), all], { dims: erase, stroke });
     }
     // 도면의 일부(preview 픽셀 좌표)를 긴 변 2400px 로 다시 그립니다. PDF 는 원본에서 그려서 선이 선명합니다.
-    async function regionSheet([x0, y0, x1, y1]) {
+    async function regionSheet([x0, y0, x1, y1], raw = false) {
       const zoom = 2400 / Math.max(x1 - x0, y1 - y0);
       const sheet = document.createElement("canvas");
       sheet.width = Math.round((x1 - x0) * zoom);
@@ -1452,11 +1468,12 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         const scale = (2400 / Math.max(base.width, base.height)) * zoom;
         await page.render({ canvasContext: g, viewport: page.getViewport({ scale, offsetX: -x0 * zoom, offsetY: -y0 * zoom }) }).promise;
       } else g.drawImage(preview, x0, y0, x1 - x0, y1 - y0, 0, 0, sheet.width, sheet.height);
+      if (raw) return { sheet, g, zoom }; // Claude 에게는 색과 표 제목이 있는 그대로 보냅니다.
       // 카탈로그의 색칠(제목 띠, 표의 줄무늬, 사진의 밝은 곳)은 도면 선이 아니므로 지웁니다.
       const shade = g.getImageData(0, 0, sheet.width, sheet.height), d = shade.data;
       for (let i = 0; i < d.length; i += 4) {
         const hi = Math.max(d[i], d[i + 1], d[i + 2]), lo = Math.min(d[i], d[i + 1], d[i + 2]);
-        if (hi - lo > 20 && d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11 > 140) d[i] = d[i + 1] = d[i + 2] = 255;
+        if (hi - lo > 20 && d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11 > 195) d[i] = d[i + 1] = d[i + 2] = 255;
       }
       g.putImageData(shade, 0, 0);
       return { sheet, g, zoom };
@@ -1478,7 +1495,9 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       return line(true, 0, 0.12) && line(true, 0.88, 1) && line(false, 0, 0.12) && line(false, 0.88, 1);
     }
     // 정면도와 측면도를 찾아 만듭니다. 만들면 true 를 돌려줍니다.
+    let unsure = false; // 선은 땄지만 결과를 믿을 수 없을 때
     async function buildTrace() {
+      unsure = false;
       try {
         // 먼저 종이 전체에서 표와 제목을 뺀 그림 부분을 찾습니다.
         const [left, top, right, floor] = pickRegion();
@@ -1512,7 +1531,10 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         }
         const [f, t] = boxes.map((box) => box && silhouette(sheet, box, views.stroke));
         const parts = cleanParts(traceParts(f, t, 1));
-        if (!parts.length) return false;
+        // 큰 덩어리를 못 찾거나 조각 상자가 여럿이면 형상을 잘못 읽은 것이므로 내놓지 않습니다.
+        const loose = parts.filter((part) => part.name.startsWith("부속 기기")).length;
+        unsure = parts.length > 0 && (loose > 2 || loose === parts.length);
+        if (!parts.length || unsure) return false;
         clearResult();
         general = { views: "도면 선", parts };
         shapeSel.value = "general";
@@ -1538,77 +1560,166 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       statusEl.textContent = "";
       // AI 를 직접 고른 적이 없으면, key.txt 가 있을 때 Claude 를 씁니다.
       if (!localStorage.getItem("hyeon_ai_engine")) { engineSel.value = fileKey ? "claude" : "local"; showEngine(); }
+      // 키가 있으면 Claude 를 주 해석으로 씁니다 (사용자 승인 2026-12-27). 그 뒤에 직접 바꾼 설정은 그대로 둡니다.
+      if (fileKey && !localStorage.getItem("hyeon_claude_main")) {
+        localStorage.setItem("hyeon_claude_main", "1");
+        localStorage.setItem("hyeon_ai_engine", (engineSel.value = "claude"));
+        showEngine();
+      }
       clearResult();
       setBusy(true);
       await new Promise((done) => setTimeout(done, 30));
       const made = await buildTrace();
       setBusy(false);
-      if (made) {
-        await keep(notes, "lines");
-        // AI 설정에서 Claude API 를 고른 경우에만, 선으로 만든 형상을 Claude 가 도면과 비교해 고칩니다.
-        const key = claudeKeyNow();
-        if (engineSel.value === "claude" && key && (await refine(key, notes))) await keep(notes, "claude");
+      // 선 따기를 먼저 보여 주고, Claude 를 쓸 수 있으면 Claude 가 도면을 다시 읽어 만듭니다.
+      const key = claudeKeyNow();
+      if (engineSel.value === "claude" && key) {
+        if (made) await keep(notes, "lines");
+        const traced = made ? general.parts : null;
+        if (await claudeRead(key, notes, traced)) await keep(notes, "claude");
         analyzeBtn.disabled = false;
         return;
       }
       analyzeBtn.disabled = false;
+      if (made) return await keep(notes, "lines");
+      // 선 따기가 틀린 도면은 내 PC 모델에 넘기지 않습니다 (오래 걸립니다).
+      if (unsure) return (statusEl.textContent = "이 도면은 선만으로는 형상을 제대로 읽지 못해 결과를 만들지 않았습니다. D:\\CLAUDE_WEB\\key.txt 를 두고 AI 설정에서 'Claude API'를 고르면 Claude 가 읽습니다.");
       statusEl.textContent = "AI 로 읽습니다.";
       await analyze();
-      await keep(notes, engineSel.value === "claude" ? "claude" : "local-ai");
+      await keep(notes, "local-ai");
     }
 
-    async function refine(key, dir) {
+    // ---- Claude 가 도면을 주로 읽습니다: 부품 구분, 표 치수, 카탈로그 기본 도형 ----
+    // PDF 안의 글자를 위치와 함께 뽑아 표의 숫자를 틀리지 않게 합니다.
+    async function pageText([x0, y0, x1, y1]) {
+      if (!pdfDoc) return "";
+      const page = await pdfDoc.getPage(Number(pageSelect.value) || 1);
+      const base = page.getViewport({ scale: 1 }), view = page.getViewport({ scale: 2400 / Math.max(base.width, base.height) });
+      const lines = [];
+      for (const item of (await page.getTextContent()).items) {
+        if (!item.str.trim()) continue;
+        const [x, y] = view.convertToViewportPoint(item.transform[4], item.transform[5]).map(Math.round);
+        let line = lines.find((l) => Math.abs(l.y - y) < 7);
+        if (!line) lines.push((line = { y, words: [] }));
+        line.words.push([x, y, item.str.trim()]);
+      }
+      const block = (inside) => lines.sort((a, b) => a.y - b.y).map((l) => l.words
+        .filter(([x, y]) => (x >= x0 && x <= x1 && y >= y0 && y <= y1) === inside).sort((a, b) => a[0] - b[0]).map(([x, , s]) => `${x}:${s}`).join(" | "))
+        .filter(Boolean).join("\n").slice(0, 8000);
+      return `\nPDF text inside the selected area (x:text, one table row or line per line):\n${block(true)}\n` +
+        (picked ? `PDF text elsewhere on the page:\n${block(false)}\n` : "");
+    }
+
+    // 부품이 X, Y, Z 로 차지하는 범위
+    function partExtent({ type, axis, center, size: [a, b, c], profile }) {
+      const at = "xyz".indexOf(axis);
+      const half = [0, 1, 2].map((i) => {
+        if (type === "box") return [a, b, c][i] / 2;
+        if (type === "sphere") return a / 2;
+        if (type === "torus") return (i === at ? b : a) / 2;
+        const across = type === "cone" ? Math.max(a, b) : a;
+        return (i === at ? c : across) / 2;
+      });
+      return center.map((v, i) => [v - half[i], v, v + half[i]]);
+    }
+    // 도면 치수마다, 그 치수의 양 끝에 실제로 부품의 면이나 중심이 있는지 확인합니다.
+    function checkDimensions(parts, dimensions, checks) {
+      const marks = [0, 1, 2].map((i) => parts.flatMap((part) => partExtent(part)[i]));
+      const ok = [], failed = [], done = new Set();
+      for (const check of checks) {
+        const i = "xyz".indexOf(check.axis), tol = Math.max(0.5, Math.abs(check.value) * 0.005);
+        const stated = dimensions.find((d) => d.letter === check.letter);
+        const on = (v) => i >= 0 && marks[i].some((m) => Math.abs(m - v) <= tol);
+        const why = stated && Math.abs(stated.value - check.value) > tol ? `the check uses ${check.value} but the drawing says ${stated.value}`
+          : Math.abs(Math.abs(check.to - check.from) - Math.abs(check.value)) > tol ? `from ${check.from} to ${check.to} is not ${check.value}`
+          : !on(check.from) ? `no part face or centre at ${check.axis}=${check.from}` : !on(check.to) ? `no part face or centre at ${check.axis}=${check.to}` : "";
+        done.add(check.letter);
+        if (why) failed.push({ letter: check.letter, why }); else ok.push(check.letter);
+      }
+      return { ok, failed, unchecked: dimensions.map((d) => d.letter).filter((letter) => !done.has(letter)) };
+    }
+
+    async function claudeRead(key, dir, traced) {
       running = new AbortController();
-      const timeout = setTimeout(() => running.abort("timeout"), 10 * 60 * 1000);
+      const timeout = setTimeout(() => running.abort("timeout"), 15 * 60 * 1000);
       const started = Date.now();
-      const tick = () => (document.getElementById("analyzeLabel").textContent = `해석 중 … Claude 확인 ${Math.round((Date.now() - started) / 1000)}초`);
+      let stage = "Claude 읽는 중";
+      const tick = () => (document.getElementById("analyzeLabel").textContent = `해석 중 … ${stage} ${Math.round((Date.now() - started) / 1000)}초`);
       const timer = setInterval(tick, 1000);
       setBusy(true);
       analyzeBtn.disabled = false; // 누르면 취소
       tick();
       let cost = 0;
       try {
-        const from = pickedSheet(), scale = 2000 / Math.max(from.width, from.height);
-        const image = document.createElement("canvas");
-        image.width = Math.round(from.width * scale);
-        image.height = Math.round(from.height * scale);
-        image.getContext("2d").drawImage(from, 0, 0, image.width, image.height);
+        const region = pickRegion();
+        const images = [(await regionSheet(region, true)).sheet];
+        if (picked) images.push(preview); // 선택 밖의 표나 주석도 볼 수 있게
         const object = (properties) => ({ type: "object", properties, required: Object.keys(properties) });
-        const numbers = { type: "array", items: { type: "number" } };
+        const list = (items) => ({ type: "array", items }), text = { type: "string" }, number = { type: "number" };
+        const axis = { type: "string", enum: ["x", "y", "z"] };
         const schema = object({
-          checked: { type: "string" },
-          parts: { type: "array", items: object({
-            name: { type: "string" }, type: { type: "string", enum: ["box", "cylinder", "cone", "sphere", "extrude", "revolve", "loft"] },
-            axis: { type: "string", enum: ["x", "y", "z"] }, center: numbers, size: numbers, profile: { type: "array", items: numbers }
-          }) }
+          equipment: text, size_used: text,
+          dimensions: list(object({ letter: text, value: number, meaning: text })),
+          parts: list(object({ name: text, type: { type: "string", enum: ["box", "cylinder", "cone", "dish", "torus"] }, axis, center: list(number), size: list(number) })),
+          checks: list(object({ letter: text, value: number, axis, from: number, to: number })),
+          note: text
         });
+        const hint = document.getElementById("sizeHint").value.trim();
         const learnedText = dir ? await learned(dir).catch(() => "") : "";
-        const prompt = "The image is an engineering drawing. A program traced its outlines into the 3D parts below. Compare them with every view of the drawing and return a corrected, complete parts list " +
-          "so that the model matches the drawing's shape and part positions as accurately as possible. Keep parts that are already right, fix wrong ones, add missing main parts, and describe in 'checked' " +
-          "what you changed, in Korean.\n" +
-          "Coordinates: X = right in the front view (0 = main vertical axis), Y = depth (negative = toward the viewer of the front view), Z = up (0 = bottom). Keep the same units and scale as the parts given.\n" +
-          "size by type: box [x, y, z]. cylinder [outer diameter, inner diameter or 0, length] along axis. cone [diameter at low end, diameter at high end, length]. sphere [diameter, 0, 0]. " +
-          "extrude [0, 0, thickness] with axis y: profile = outline points [x, z] relative to center. revolve [0, 0, 0]: profile = [radius, position along axis] relative to center. " +
-          "loft [0, 0, 0] with axis z: profile = [z relative to center, half width in X, half depth in Y], ordered bottom to top. center is [x, y, z].\n" +
-          "Rules: leave out bolts, nuts, minor holes and ribs. Each side-mounted device (positioner, regulator, gauges) is a single box. Show flange thickness. " +
-          "A yoke is a frame joined at top and bottom, open in the middle, with a cylinder (stem and coupling) standing inside it.\n" +
+        const prompt = "You read a mechanical equipment drawing (often a catalogue page) and build a 3D model of it for a marine CAD catalogue (AVEVA Marine), so shape, part positions and stated dimensions matter.\n" +
+          "Image 1 is the area the user selected: model exactly the product drawn there." + (picked ? " Image 2 is the whole page; use it only for tables, labels and notes that belong to that product." : "") + "\n" +
+          "Steps:\n1. Identify the equipment type and what each view shows.\n" +
+          "2. List every dimension written on the drawing or in its table, in mm. " + (hint ? `Use the table row for size "${hint}". ` : "If the table has several sizes, use the first data row. ") +
+          "Copy written values exactly; never estimate a value that is written. Say which row in size_used.\n" +
+          "3. Build the model from these primitives only. size is: box [x, y, z]. cylinder [outer diameter, bore diameter or 0, length] along axis. " +
+          "cone [diameter at the low end, diameter at the high end, length] along axis. dish (domed cap) [base diameter, 0 to point toward +axis or 1 to point toward -axis, height]. " +
+          "torus (handwheel rim) [outer diameter, tube diameter, 0], axis = axis of the ring. center is [x, y, z] of the middle of the part.\n" +
+          "Coordinates in mm: X to the right in the first front view, Y depth (negative = toward the viewer of that view), Z up. The origin is where the main vertical axis meets the pipe or flange centre line, or the bottom if there is none.\n" +
+          "Read the pipe axis from the views (the view that shows the bore face-on looks along the pipe). Sizes that are not written: measure them from the drawing using the scale that the written dimensions give.\n" +
+          "Rules: main bodies, flanges with visible thickness, necks, yokes (a frame joined top and bottom, open in the middle, with a cylinder inside), actuator housings with their steps, covers and handwheels (torus, hub and spokes) must all appear. " +
+          "Connected parts touch. Leave out bolts, nuts, minor holes and ribs. Each small side-mounted device (positioner, regulator, gauges) is one box. Part names in Korean.\n" +
+          "4. For each written dimension that the shape can show (not bolt holes or counts), add a check: the axis and the two model coordinates it spans, with part faces or centres exactly on both.\n" +
+          "In note, say in Korean what you could not read or had to assume.\n" +
           (learnedText ? "Notes from the user about earlier drawings (follow them where they apply):\n" + learnedText + "\n" : "") +
-          "Traced parts:\n" + JSON.stringify(general.parts, (k, v) => (typeof v === "number" ? Math.round(v * 10) / 10 : v));
-        const answer = await askClaude(key, prompt, schema, image, running.signal);
-        cost = answer.cost;
-        const parts = cleanParts(answer.data.parts);
-        if (!parts.length) throw new Error("형상을 읽지 못했습니다.");
-        general = { views: String(answer.data.checked || ""), parts };
+          (traced ? "A program also traced the outlines (units are pixels, only proportions count; it may be wrong):\n" + JSON.stringify(traced, (k, v) => (typeof v === "number" ? Math.round(v) : v)).slice(0, 8000) + "\n" : "") +
+          await pageText(region);
+        const read = async (request) => {
+          const answer = await askClaude(key, request, schema, images, running.signal).catch((err) => { cost += err.cost || 0; throw err; });
+          cost += answer.cost;
+          const data = answer.data, parts = cleanParts(data.parts);
+          if (!parts.length) throw new Error("형상을 읽지 못했습니다.");
+          return { data, parts, check: checkDimensions(parts, data.dimensions, data.checks) };
+        };
+        let best = await read(prompt);
+        if (best.check.failed.length) { // 치수가 안 맞으면 한 번 더 고치게 합니다.
+          stage = "치수 맞추는 중";
+          try {
+            const again = await read(prompt + "\nYour previous answer:\n" + JSON.stringify(best.data) + "\nA program checked it and these dimensions are not built in. Fix the parts and return the complete answer again:\n" +
+              best.check.failed.map((f) => `- ${f.letter}: ${f.why}`).join("\n"));
+            if (again.check.failed.length <= best.check.failed.length && again.check.ok.length >= best.check.ok.length) best = again;
+          } catch (err) {
+            if (running.signal.aborted) throw err;
+            console.warn(err);
+          }
+        }
+        const { data, parts, check } = best;
+        clearResult();
+        general = { views: `${data.equipment} · ${data.size_used} · ${data.note}`, parts, dimensions: data.dimensions, checks: data.checks };
+        shapeSel.value = "general";
         buildMesh();
         frameGeneral();
         showGeneralFields();
-        statusEl.textContent = `Claude 가 도면과 비교해 고쳤습니다. 비용 약 $${cost.toFixed(2)}`;
+        document.getElementById("generalBox").open = true;
+        const names = (letters) => [...new Set(letters)].join(", ");
+        statusEl.textContent = `${data.equipment} (${data.size_used}). 도면 치수 중 ${new Set(check.ok).size}개가 형상에 맞게 들어간 것을 확인했습니다.` +
+          (check.failed.length ? ` 안 맞는 치수: ${names(check.failed.map((f) => f.letter))}.` : "") +
+          (check.unchecked.length ? ` 확인 못 한 치수: ${names(check.unchecked)}.` : "") +
+          (data.note ? ` ${data.note}` : "") + ` 비용 약 $${cost.toFixed(2)}`;
         return true;
       } catch (err) {
-        cost = err.cost || cost;
         const why = running.signal.reason === "cancel" ? "취소했습니다" : err.status === 401 ? "API 키가 올바르지 않습니다"
           : /credit balance/i.test(err.message) ? "API 크레딧이 없습니다" : err.message;
-        statusEl.textContent = `도면 선 결과입니다. Claude 확인은 하지 못했습니다: ${why}` + (cost ? ` (비용 약 $${cost.toFixed(2)})` : "");
+        statusEl.textContent = (traced ? "도면 선 결과만 보여 줍니다. " : "") + `Claude 읽기를 하지 못했습니다: ${why}` + (cost ? ` (비용 약 $${cost.toFixed(2)})` : "");
         return false;
       } finally {
         clearInterval(timer);
@@ -1618,6 +1729,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         analyzeBtn.disabled = true;
       }
     }
+
     const turnPage = (button) => { button.click(); syncViewBar(); };
     viewPrev.addEventListener("click", () => turnPage(pagePrev));
     viewNext.addEventListener("click", () => turnPage(pageNext));
@@ -1799,7 +1911,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         fallbacks: "default",
         output_config: { effort: "high", format: { type: "json_schema", schema: claudeSchema(schema) } },
         messages: [{ role: "user", content: [
-          { type: "image", source: { type: "base64", media_type: "image/png", data: image.toDataURL("image/png").split(",")[1] } },
+          ...[image].flat().map((one) => ({ type: "image", source: { type: "base64", media_type: "image/png", data: one.toDataURL("image/png").split(",")[1] } })),
           { type: "text", text: prompt }
         ] }]
       }, { signal }).finalMessage();
@@ -3586,7 +3698,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 작은 도면
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 Claude 해석
   </footer>
 </body>
 </html>
