@@ -90,6 +90,7 @@
           <button id="pageNext" type="button" aria-label="다음 페이지" class="rounded-lg border border-black/15 bg-white px-3 py-1 hover:bg-black/5 active:scale-95 disabled:opacity-40">▶</button>
         </div>
 
+        <button id="traceOpen" type="button" class="w-full rounded-lg bg-[#0071e3] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0077ed] active:scale-95">도면 선으로 3D 만들기 (AI 없이)</button>
         <button id="compareOpen" type="button" class="w-full rounded-lg border border-black/15 bg-white px-3 py-1.5 text-xs font-medium hover:bg-black/5 active:scale-95">도면에 3D 겹쳐 보기</button>
 
         <div class="space-y-2 rounded-xl border border-black/10 bg-white p-3 text-xs">
@@ -169,12 +170,15 @@
         <span id="viewPageName" class="min-w-24 text-center"></span>
         <button id="viewNext" type="button" aria-label="다음 페이지" class="rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10 active:scale-95 disabled:opacity-30">▶</button>
       </div>
+      <span id="traceStep" class="hidden rounded-lg bg-[#fde047] px-3 py-1 font-medium text-black"></span>
+      <button id="traceNoSide" type="button" class="hidden rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10 active:scale-95">측면도 없이 만들기</button>
       <span class="ml-auto text-white/50">휠 확대 · 끌어서 이동</span>
       <button id="viewFit" type="button" class="rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10 active:scale-95 disabled:opacity-30">화면에 맞춤</button>
       <button id="viewClose" type="button" class="rounded-lg bg-[#0071e3] px-4 py-1 font-medium text-white hover:bg-[#0077ed] active:scale-95">선택하기</button>
     </div>
     <div id="viewStage" class="relative flex-1 cursor-grab touch-none select-none overflow-hidden">
       <canvas id="viewCanvas" class="absolute left-0 top-0 origin-top-left bg-white"></canvas>
+      <div id="traceRect" class="pointer-events-none absolute hidden border-2 border-[#dc2626] bg-[#dc2626]/10"></div>
     </div>
   </div>
 
@@ -586,7 +590,7 @@
     const PART_COLORS = [0x2563eb, 0x64748b, 0x7c3aed, 0x0f766e, 0xb45309, 0x475569, 0x0369a1, 0x9f1239];
     const SIZE_NAMES = {
       box: ["가로 X", "세로 Y", "높이 Z"], cylinder: ["지름", "안지름", "길이"], cone: ["시작 지름", "끝 지름", "길이"],
-      sphere: ["지름"], extrude: [null, null, "두께"], revolve: []
+      sphere: ["지름"], extrude: [null, null, "두께"], revolve: [], loft: []
     };
     // 값이 모자라거나 크기가 없는 부품은 버립니다.
     function cleanParts(list) {
@@ -595,10 +599,10 @@
       return (Array.isArray(list) ? list : []).slice(0, 200).map((part) => ({
         name: String(part?.name || "부품").slice(0, 40), type: part?.type, axis: ["x", "y", "z"].includes(part?.axis) ? part.axis : "z",
         center: triple(part?.center), size: triple(part?.size).map(Math.abs),
-        profile: (Array.isArray(part?.profile) ? part.profile : []).filter((q) => num(q?.[0]) && num(q?.[1])).map((q) => [q[0], q[1]])
+        profile: (Array.isArray(part?.profile) ? part.profile : []).filter((q) => num(q?.[0]) && num(q?.[1])).map((q) => q.slice(0, 3))
       })).filter(({ type, size: [a, b, c], profile }) =>
         type === "box" ? a > 0 && b > 0 && c > 0 : type === "cylinder" ? a > 0 && c > 0 : type === "cone" ? (a > 0 || b > 0) && c > 0
-          : type === "sphere" ? a > 0 : type === "extrude" ? c > 0 && profile.length > 2 : type === "revolve" ? profile.length > 2 : false);
+          : type === "sphere" ? a > 0 : type === "extrude" ? c > 0 && profile.length > 2 : type === "revolve" ? profile.length > 2 : type === "loft" ? profile.length > 1 : false);
     }
     // AI 는 부품마다 X·Y·Z 의 시작과 끝을 답합니다 (중심·크기보다 도면에서 읽기 쉽습니다).
     function fromExtents(list) {
@@ -628,6 +632,21 @@
         return along(lathe([[b / 2, -c / 2], [a / 2, -c / 2], [a / 2, c / 2], [b / 2, c / 2]]));
       }
       if (type === "revolve") return along(lathe(profile));
+      if (type === "loft") {
+        const rings = [...profile].sort((p, q) => p[0] - q[0]), points = [], faces = [];
+        for (const [h, ra, rb = ra] of rings) for (let i = 0; i < sides; i++) points.push(ra * Math.cos(i * 2 * Math.PI / sides), rb * Math.sin(i * 2 * Math.PI / sides), h);
+        for (let r = 0; r + 1 < rings.length; r++) for (let i = 0; i < sides; i++) {
+          const p = r * sides + i, q = r * sides + (i + 1) % sides;
+          faces.push(p, q, q + sides, p, q + sides, p + sides);
+        }
+        const last = (rings.length - 1) * sides;
+        for (let i = 1; i + 1 < sides; i++) faces.push(0, i + 1, i, last, last + i, last + i + 1);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.Float32BufferAttribute(points, 3));
+        geo.setIndex(faces);
+        geo.computeVertexNormals();
+        return geo;
+      }
       const geo = new THREE.ExtrudeGeometry(new THREE.Shape(profile.map(([u, v]) => new THREE.Vector2(u, v))), { depth: c, bevelEnabled: false });
       geo.translate(0, 0, -c / 2);
       // 윤곽의 (u, v) 는 축이 z 면 (x, y), y 면 (x, z), x 면 (y, z) 입니다.
@@ -665,7 +684,30 @@
     // 부품마다 치수와 위치를 고칠 수 있습니다. 칸을 누르면 그 부품이 노랗게 보입니다.
     function showGeneralFields() {
       const list = document.getElementById("generalFields");
-      list.replaceChildren(...(general?.parts || []).map((part, i) => {
+      const height = () => new THREE.Box3().setFromObject(meshGroup).getSize(new THREE.Vector3()).y;
+      const whole = document.createElement("label");
+      whole.className = "flex items-center justify-between gap-2 font-medium";
+      const total = document.createElement("input");
+      total.id = "generalHeight";
+      total.type = "number";
+      total.value = Math.round(height());
+      total.className = "w-24 rounded border border-black/15 px-1 py-0.5 font-mono text-[11px]";
+      // 전체 높이를 바꾸면 모든 부품이 같은 비율로 커지거나 작아집니다.
+      total.addEventListener("change", () => {
+        const k = Number(total.value) / height();
+        if (!(k > 0) || !Number.isFinite(k)) return;
+        const scale = (v) => v * k;
+        for (const part of general.parts) {
+          part.center = part.center.map(scale);
+          part.size = part.size.map(scale);
+          part.profile = part.profile.map((q) => q.map(scale));
+        }
+        rebuildGeneral();
+        frameGeneral();
+        showGeneralFields();
+      });
+      whole.append("전체 높이 (mm)", total);
+      list.replaceChildren(whole, ...(general?.parts || []).map((part, i) => {
         const row = document.createElement("div");
         const title = document.createElement("p");
         title.className = "font-medium";
@@ -826,6 +868,200 @@
       pageNext.disabled = !many || pageSelect.selectedIndex === pdfDoc.numPages - 1;
     }
 
+    // ---- 도면 선으로 형상 만들기 (AI 없이) ----
+    // 뷰 상자 안의 선에서 바깥 윤곽(속을 채운 그림자)을 만듭니다.
+    function silhouette(canvas, box) {
+      const [x0, y0, x1, y1] = box.map(Math.round), P = 8, W = x1 - x0 + 2 * P, H = y1 - y0 + 2 * P;
+      const d = canvas.getContext("2d").getImageData(x0, y0, x1 - x0, y1 - y0).data;
+      let ink = new Uint8Array(W * H);
+      for (let y = 0; y < y1 - y0; y++) for (let x = 0; x < x1 - x0; x++) ink[(y + P) * W + x + P] = d[(y * (x1 - x0) + x) * 4] < 236 ? 1 : 0;
+      // 사각 창 최대/최소 필터 (가로, 세로 따로)
+      const morph = (src, r, grow) => {
+        const pass = (from, step, lines, len, stride) => {
+          const to = new Uint8Array(W * H);
+          for (let l = 0; l < lines; l++) {
+            const base = l * stride;
+            for (let i = 0; i < len; i++) {
+              let v = grow ? 0 : 1;
+              for (let k = -r; k <= r; k++) { const j = i + k, s = j < 0 || j >= len ? 0 : from[base + j * step]; if (grow ? s : !s) { v = grow ? 1 : 0; break; } }
+              to[base + i * step] = v;
+            }
+          }
+          return to;
+        };
+        return pass(pass(src, 1, H, W, W), W, W, H, 1);
+      };
+      const gap = Math.max(1, Math.round(W / 350)), thin = Math.max(2, Math.round(W / 220));
+      ink = morph(morph(ink, gap, true), gap, false);
+      const outside = new Uint8Array(W * H), stack = [0];
+      outside[0] = 1;
+      while (stack.length) {
+        const p = stack.pop(), x = p % W;
+        for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) if (q >= 0 && q < W * H && !outside[q] && !ink[q]) { outside[q] = 1; stack.push(q); }
+      }
+      let sil = outside.map((v) => 1 - v);
+      sil = morph(morph(sil, thin, false), thin, true); // 중심선·보조선처럼 가는 선은 지웁니다.
+      return { W: x1 - x0, H: y1 - y0, at: (x, y) => sil[(y + P) * W + x + P] };
+    }
+
+    // 점열을 꺾이는 곳만 남깁니다 (Douglas-Peucker).
+    function simplify(points, tol) {
+      if (points.length < 3) return points;
+      const a = points[0], b = points.at(-1), ab = b.map((v, i) => v - a[i]), len = ab.reduce((n, v) => n + v * v, 0);
+      let far = 0, at = 0;
+      for (let i = 1; i < points.length - 1; i++) {
+        const t = len ? Math.max(0, Math.min(1, ab.reduce((n, v, k) => n + v * (points[i][k] - a[k]), 0) / len)) : 0;
+        const d = Math.hypot(...ab.map((v, k) => points[i][k] - a[k] - v * t));
+        if (d > far) { far = d; at = i; }
+      }
+      return far <= tol ? [a, b] : [...simplify(points.slice(0, at + 1), tol).slice(0, -1), ...simplify(points.slice(at), tol)];
+    }
+
+    // 마스크의 이어진 덩어리마다 바깥 윤곽을 돌려줍니다.
+    function blobs(mask, W, H, minArea) {
+      const seen = new Uint8Array(W * H), out = [];
+      for (let start = 0; start < W * H; start++) {
+        if (!mask[start] || seen[start]) continue;
+        const cells = [start], mine = new Set([start]);
+        seen[start] = 1;
+        for (let i = 0; i < cells.length; i++) {
+          const p = cells[i], x = p % W;
+          for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) if (q >= 0 && q < W * H && mask[q] && !seen[q]) { seen[q] = 1; mine.add(q); cells.push(q); }
+        }
+        if (cells.length < minArea) continue;
+        // Moore 방식 윤곽 추적. start 는 덩어리의 맨 위 왼쪽 점입니다.
+        const around = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+        const on = (x, y) => x >= 0 && x < W && y >= 0 && y < H && mine.has(y * W + x);
+        const first = [start % W, Math.floor(start / W)];
+        let [x, y] = first, dir = 0;
+        const path = [first];
+        for (let n = 0; n < cells.length * 4; n++) {
+          let moved = false;
+          for (let k = 0; k < 8; k++) {
+            const d = (dir + 6 + k) % 8, nx = x + around[d][0], ny = y + around[d][1];
+            if (on(nx, ny)) { x = nx; y = ny; dir = d; moved = true; break; }
+          }
+          if (!moved || (x === first[0] && y === first[1])) break;
+          path.push([x, y]);
+        }
+        const xs = path.map((q) => q[0]), ys = path.map((q) => q[1]);
+        out.push({ path, area: cells.length, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] });
+      }
+      return out;
+    }
+
+    // 정면·측면 윤곽에서 부품 목록을 만듭니다. 도면 좌표: X 오른쪽, Y 뒤쪽, Z 위. unit = 픽셀당 길이.
+    function traceParts(front, side, unit) {
+      const extent = (s) => {
+        let x0 = s.W, x1 = 0, y0 = s.H, y1 = 0;
+        for (let y = 0; y < s.H; y++) for (let x = 0; x < s.W; x++) if (s.at(x, y)) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+        return { x0, x1, y0, y1 };
+      };
+      // 맨 위 부분의 가운데를 세로 중심선으로 봅니다.
+      const axisOf = (s, e) => {
+        const mids = [];
+        for (let y = e.y0; y < e.y0 + (e.y1 - e.y0) * 0.18; y++) {
+          let a = -1, b = -1;
+          for (let x = 0; x < s.W; x++) if (s.at(x, y)) { if (a < 0) a = x; b = x; }
+          if (a >= 0) mids.push((a + b) / 2);
+        }
+        return mids.sort((a, b) => a - b)[mids.length >> 1];
+      };
+      // (x, y) 를 지나는 이어진 구간
+      const run = (get, at, n) => {
+        if (!get(at)) return null;
+        let a = at, b = at;
+        while (a > 0 && get(a - 1)) a--;
+        while (b < n - 1 && get(b + 1)) b++;
+        return [a, b];
+      };
+      const fe = extent(front), se = side && extent(side);
+      const cx = axisOf(front, fe), cy = side && axisOf(side, se);
+      const bottom = fe.y1, h = fe.y1 - fe.y0;
+      const X = (col) => (col - cx) * unit, Z = (row) => (bottom - row) * unit;
+      const parts = [], core = new Uint8Array(front.W * front.H);
+
+      // 1) 아래쪽에 양끝 플랜지가 있는 가로 배관이 있으면, 아래 윤곽을 배관 축으로 돌립니다.
+      let pipe = null;
+      let left = front.W, right = 0;
+      for (let y = Math.round(fe.y1 - h * 0.25); y <= fe.y1; y++) for (let x = 0; x < front.W; x++) if (front.at(x, y)) { left = Math.min(left, x); right = Math.max(right, x); }
+      const endRun = (col) => {
+        for (let y = fe.y1; y > fe.y1 - h * 0.45; y--) if (front.at(col, y)) return run((k) => front.at(col, k), y, front.H);
+        return null;
+      };
+      const a = endRun(left + 3), b = endRun(right - 3);
+      if (a && b && Math.abs(a[0] + a[1] - b[0] - b[1]) / 2 < h * 0.02 && Math.min(a[1] - a[0], b[1] - b[0]) > h * 0.12) {
+        const pz = (a[0] + a[1] + b[0] + b[1]) / 4, profile = [];
+        let top = pz;
+        for (let x = left; x <= right; x++) {
+          let low = Math.round(pz);
+          while (low < front.H - 1 && front.at(x, low + 1)) low++;
+          const r = front.at(x, Math.round(pz)) ? low - pz : 0;
+          profile.push([x, r]);
+          top = Math.min(top, pz - r);
+          for (let y = Math.max(0, Math.round(pz - r)); y <= low; y++) core[y * front.W + x] = 1;
+        }
+        pipe = { pz, top, left, right };
+        const line = simplify(profile, 2.5).map(([x, r]) => [r * unit, (x - (left + right) / 2) * unit]);
+        parts.push({ name: "배관 몸체", type: "revolve", axis: "x", center: [X((left + right) / 2), 0, Z(pz)], size: [0, 0, 0],
+          profile: [[0, line[0][1]], ...line, [0, line.at(-1)[1]]] });
+      }
+
+      // 2) 세로 중심선에 대칭인 부분은 단면이 타원인 몸통으로 쌓습니다 (측면이 있으면 앞뒤 폭을 씁니다).
+      const stack = [];
+      let lastA = 0, lastB = 0;
+      // 배관 몸체 속까지만 쌓아야 두 면이 겹쳐 얼룩지지 않습니다.
+      const end = pipe ? Math.round(pipe.pz - (pipe.pz - pipe.top) * 0.6) : bottom;
+      for (let y = fe.y0; y <= end; y++) {
+        const f = run((x) => front.at(x, y), Math.round(cx), front.W);
+        let ra = f ? Math.min(cx - f[0], f[1] - cx) : 0;
+        let rb = ra;
+        if (side) {
+          const s = run((x) => side.at(x, y), Math.round(cy), side.W);
+          rb = s ? Math.min(cy - s[0], s[1] - cy) : ra;
+        }
+        if (pipe && y > pipe.top) { ra = Math.min(ra, lastA); rb = Math.min(rb, lastB); } else { lastA = ra; lastB = rb; }
+        stack.push([y, ra, rb]);
+        for (let x = Math.max(0, Math.round(cx - ra)); ra > 0 && x <= Math.min(front.W - 1, Math.round(cx + ra)); x++) core[y * front.W + x] = 1;
+      }
+      if (stack.length > 1) {
+        const rows = simplify(stack, 2.5);
+        const mid = (stack[0][0] + stack.at(-1)[0]) / 2;
+        parts.push({ name: "중심 몸통", type: "loft", axis: "z", center: [0, 0, Z(mid)], size: [0, 0, 0],
+          profile: rows.map(([y, ra, rb]) => [(mid - y) * unit, ra * unit, rb * unit]).reverse() });
+      }
+
+      // 3) 남는 부분(옆에 붙은 기기)은 정면 윤곽을 두께만큼 밀어냅니다.
+      const rest = new Uint8Array(front.W * front.H);
+      for (let y = 0; y < front.H; y++) for (let x = 0; x < front.W; x++) rest[y * front.W + x] = front.at(x, y) && !core[y * front.W + x] ? 1 : 0;
+      let area = 0;
+      for (let i = 0; i < core.length; i++) area += core[i];
+      blobs(rest, front.W, front.H, area * 0.006).forEach((blob, n) => {
+        const [bx0, by0, bx1, by1] = blob.box;
+        if (Math.min(bx1 - bx0, by1 - by0) < h * 0.02) return; // 얇은 조각은 버립니다.
+        let y0 = -Math.min(bx1 - bx0, by1 - by0) / 2 * unit, y1 = -y0;
+        if (side) {
+          const inner = [], outer = [];
+          for (let y = by0; y <= by1; y++) {
+            const half = stack[y - fe.y0]?.[2] || 0;
+            let far = -1;
+            for (let x = side.W - 1; x >= 0; x--) if (side.at(x, y)) { far = x; break; }
+            if (far - cy > half + 4) { inner.push(half); outer.push(far - cy); }
+          }
+          if (outer.length > (by1 - by0) * 0.2) {
+            inner.sort((p, q) => p - q); outer.sort((p, q) => p - q);
+            // 측면도의 오른쪽이 앞쪽(-Y)입니다.
+            y0 = -outer[Math.floor(outer.length * 0.8)] * unit;
+            y1 = -inner[inner.length >> 1] * 0.6 * unit;
+          }
+        }
+        const center = [X((bx0 + bx1) / 2), (y0 + y1) / 2, Z((by0 + by1) / 2)];
+        const profile = simplify([...blob.path, blob.path[0]], 2.5).slice(0, -1).map(([x, y]) => [X(x) - center[0], Z(y) - center[2]]);
+        if (profile.length > 2) parts.push({ name: `부속 기기 ${n + 1}`, type: "extrude", axis: "y", center, size: [0, 0, y1 - y0], profile });
+      });
+      return parts;
+    }
+
     // ---- 도면 크게 보기 ----
     const pageView = document.getElementById("pageView");
     const viewStage = document.getElementById("viewStage");
@@ -860,7 +1096,65 @@
       pageView.classList.replace("hidden", "flex");
       drawView();
     });
-    const closeView = () => pageView.classList.replace("flex", "hidden");
+    // 선 따기: 정면도, 측면도를 차례로 끌어서 감쌉니다.
+    let tracing = null, drawingBox = null;
+    const traceRect = document.getElementById("traceRect");
+    function showStep() {
+      const step = document.getElementById("traceStep");
+      step.classList.toggle("hidden", !tracing);
+      step.textContent = !tracing ? "" : tracing.front ? "② 측면도를 끌어서 감싸세요 (치수선은 빼고)" : "① 정면도를 끌어서 감싸세요 (치수선은 빼고)";
+      document.getElementById("traceNoSide").classList.toggle("hidden", !tracing?.front);
+      viewStage.style.cursor = tracing ? "crosshair" : "";
+      if (!tracing?.front) traceRect.classList.add("hidden");
+    }
+    const closeView = () => { pageView.classList.replace("flex", "hidden"); tracing = null; drawingBox = null; showStep(); };
+    function stagePoint(e) {
+      const box = viewStage.getBoundingClientRect();
+      return [e.clientX - box.left, e.clientY - box.top];
+    }
+    function drawRect([x0, y0], [x1, y1]) {
+      Object.assign(traceRect.style, { left: `${Math.min(x0, x1)}px`, top: `${Math.min(y0, y1)}px`, width: `${Math.abs(x1 - x0)}px`, height: `${Math.abs(y1 - y0)}px` });
+      traceRect.classList.remove("hidden");
+    }
+    // 화면에서 끈 사각형을 도면의 픽셀 좌표로 바꿉니다.
+    const toSheet = (a, b) => {
+      const x = [a[0], b[0]].map((v) => Math.max(0, Math.min(preview.width, (v - viewX) / viewZoom))).sort((p, q) => p - q);
+      const y = [a[1], b[1]].map((v) => Math.max(0, Math.min(preview.height, (v - viewY) / viewZoom))).sort((p, q) => p - q);
+      return [x[0], y[0], x[1], y[1]];
+    };
+    function buildTrace(front, side) {
+      const k = 2400 / Math.max(preview.width, preview.height); // 선 따기는 긴 변 2400px 에서 합니다.
+      const sheet = document.createElement("canvas");
+      sheet.width = Math.round(preview.width * k);
+      sheet.height = Math.round(preview.height * k);
+      const g = sheet.getContext("2d");
+      g.fillStyle = "#fff";
+      g.fillRect(0, 0, sheet.width, sheet.height);
+      g.drawImage(preview, 0, 0, sheet.width, sheet.height);
+      try {
+        const [f, t] = [front, side].map((box) => box && silhouette(sheet, box.map((v) => v * k)));
+        const parts = cleanParts(traceParts(f, t, 1));
+        if (!parts.length) throw new Error("윤곽을 찾지 못했습니다. 형상 전체를 다시 감싸 주세요.");
+        clearResult();
+        general = { views: "도면 선", parts };
+        shapeSel.value = "general";
+        buildMesh();
+        frameGeneral();
+        showGeneralFields();
+        document.getElementById("generalBox").open = true;
+        statusEl.textContent = "'전체 높이'에 도면의 실제 높이를 넣으면 mm 크기가 됩니다.";
+      } catch (err) {
+        statusEl.textContent = `선으로 만들지 못했습니다: ${err.message}`;
+      }
+    }
+    document.getElementById("traceOpen").addEventListener("click", () => {
+      if (!sourceFile || !preview.width) return (statusEl.textContent = "먼저 도면을 불러오세요.");
+      tracing = {};
+      pageView.classList.replace("hidden", "flex");
+      drawView();
+      showStep();
+    });
+    document.getElementById("traceNoSide").addEventListener("click", () => { const { front } = tracing; closeView(); buildTrace(front, null); });
     const turnPage = (button) => { button.click(); syncViewBar(); };
     viewPrev.addEventListener("click", () => turnPage(pagePrev));
     viewNext.addEventListener("click", () => turnPage(pageNext));
@@ -875,7 +1169,22 @@
       viewZoom = next;
       placeView();
     }, { passive: false });
-    viewStage.addEventListener("pointerdown", (e) => { viewGrab = [e.clientX - viewX, e.clientY - viewY]; viewStage.setPointerCapture(e.pointerId); });
+    viewStage.addEventListener("pointerdown", (e) => {
+      viewStage.setPointerCapture(e.pointerId);
+      if (tracing && e.button === 0) drawingBox = stagePoint(e);
+      else viewGrab = [e.clientX - viewX, e.clientY - viewY];
+    });
+    viewStage.addEventListener("pointermove", (e) => { if (drawingBox) drawRect(drawingBox, stagePoint(e)); });
+    viewStage.addEventListener("pointerup", (e) => {
+      if (!drawingBox) return;
+      const box = toSheet(drawingBox, stagePoint(e));
+      drawingBox = null;
+      if (box[2] - box[0] < preview.width * 0.03 || box[3] - box[1] < preview.height * 0.03) return traceRect.classList.add("hidden");
+      if (!tracing.front) { tracing.front = box; showStep(); traceRect.classList.add("hidden"); return; }
+      const { front } = tracing;
+      closeView();
+      buildTrace(front, box);
+    });
     viewStage.addEventListener("pointermove", (e) => { if (viewGrab) { viewX = e.clientX - viewGrab[0]; viewY = e.clientY - viewGrab[1]; placeView(); } });
     for (const type of ["pointerup", "pointercancel"]) viewStage.addEventListener(type, () => { viewGrab = null; });
     window.addEventListener("resize", () => { if (viewing()) fitView(); });
@@ -2645,7 +2954,7 @@
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 모든 도면
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 선으로 만들기
   </footer>
 </body>
 </html>
