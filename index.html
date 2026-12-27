@@ -1552,6 +1552,99 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       }
     }
     // '도면 해석' 하나로: 먼저 도면 선을 따고, 뷰를 못 찾을 때만 AI 에게 맡깁니다.
+    // ---- 장비 종류별 틀: 표의 치수는 PDF 글자에서 그대로 읽고, 표에 없는 크기는 도면 비례로 추정합니다. ----
+    // 시험 적용: 전동 웨이퍼 버터플라이 밸브.
+    async function butterflyTable() {
+      if (!pdfDoc) return null;
+      const page = await pdfDoc.getPage(Number(pageSelect.value) || 1);
+      const base = page.getViewport({ scale: 1 }), view = page.getViewport({ scale: 2400 / Math.max(base.width, base.height) });
+      const items = (await page.getTextContent()).items.filter((item) => item.str.trim()).map((item) => {
+        const [x, y] = view.convertToViewportPoint(item.transform[4], item.transform[5]);
+        return { x, y, text: item.str.trim() };
+      });
+      // 두 쪽짜리 펼침면은 반씩 따로 봅니다 (한쪽에 다른 제품이 있습니다).
+      const halves = view.width > view.height * 1.2 ? [[0, view.width / 2], [view.width / 2, view.width]] : [[0, view.width]];
+      for (const [left, right] of halves) {
+        if (picked && (picked[2] <= left + 40 || picked[0] >= right - 40)) continue; // 다른 쪽을 골랐음
+        const lines = [];
+        for (const item of items.filter((i) => i.x >= left && i.x < right).sort((a, b) => a.y - b.y)) {
+          const line = lines[lines.length - 1];
+          if (line && item.y - line.y < 7) line.words.push(item); else lines.push({ y: item.y, words: [item] });
+        }
+        const text = lines.map((l) => l.words.sort((a, b) => a.x - b.x).map((w) => w.text).join(" ").replace(/\s+/g, " "));
+        const all = text.join("\n");
+        if (!/butterfly\s*valve/i.test(all) || !/electric/i.test(all) || !/\bH1\b/.test(all)) continue;
+        // 행: 모델 · 호칭 · 인치 · A · A1 · H · H1 · H2 · L · ØC · N-ØH
+        const rows = text.map((line) => line.match(/(\d+)\s?A\s+[\d\-\/ ]+["”″]\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+|-)\s+(\d+)\s+(\d+)\s+\d+\s?-\s?(\d+)/))
+          .filter(Boolean).map((m) => {
+            const [dn, A, A1, H, H1, H2, L, C, hole] = m.slice(1).map((v) => (v === "-" ? null : Number(v)));
+            return { dn, inch: m[0].match(/A\s+([\d\-\/ ]+["”″])/)[1].replace(/\s/g, ""), A, A1, H, H1, H2, L, C, hole };
+          });
+        if (rows.length) return rows;
+      }
+      return null;
+    }
+    function butterflyParts({ dn, A, A1, H, H1, L, C, hole }) {
+      // X: 정면(디스크가 보이는 방향)에서 오른쪽, Y: 배관 방향(-가 앞), Z: 위. 원점은 배관 중심.
+      // 웨이퍼 몸통은 볼트 안쪽에 끼워지므로 바깥지름 = ØC - 볼트 구멍 지름.
+      const od = C - hole, wall = (od + dn) / 4, flangeZ = Math.max(od / 2 + 0.03 * H, 0.375 * H), r2 = (v) => Math.round(v * 100) / 100;
+      const part = (name, type, axis, center, size) => ({ name, type, axis, center: center.map(r2), size: size.map(r2) });
+      const block = (name, x0, x1, y0, y1, z0, z1) => part(name, "box", "z", [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2], [x1 - x0, y1 - y0, z1 - z0]);
+      const tall = H - flangeZ, at = (k) => flangeZ + k * tall; // 구동기 높이 안에서의 위치 (도면 비례)
+      const wheelZ = at(0.29), wheel = 0.47 * A;
+      const lug = (side) => part("상부 러그 (PCD ØC)", "cylinder", "y", [side * 0.185 * C, 0, 0.4645 * C], [1.9 * hole, 0, 0.6 * L]);
+      return [
+        part("몸체 (L)", "cylinder", "y", [0, 0, 0], [od, dn, L]),
+        part("디스크", "cylinder", "y", [0, 0, 0], [0.98 * dn, 0, Math.max(4, 0.14 * L)]),
+        lug(-1), lug(1),
+        part("하부 보스 (H1)", "cylinder", "z", [0, 0, (-H1 - wall) / 2], [Math.min(0.21 * C, 0.9 * L), 0, H1 - wall]),
+        part("목", "cylinder", "z", [0, 0, (wall + flangeZ) / 2], [Math.min(0.2 * C, 0.85 * L), 0, flangeZ - wall]),
+        block("장착 플랜지", -0.12 * A, 0.2 * A, -0.3 * A1, 0.3 * A1, flangeZ, at(0.06)),
+        block("구동기 하부", -0.16 * A, 0.42 * A, -0.36 * A1, 0.46 * A1, at(0.06), at(0.49)),
+        block("이음 플랜지", -0.18 * A, 0.42 * A, -0.38 * A1, 0.5 * A1, at(0.49), at(0.59)),
+        block("모터 덮개", -0.17 * A, 0.41 * A, -0.37 * A1, 0.49 * A1, at(0.59), at(0.955)),
+        part("상부 캡 (H)", "cylinder", "z", [0, 0, (at(0.955) + H) / 2], [0.29 * A, 0, H - at(0.955)]),
+        part("개도 표시창", "cylinder", "x", [-0.17 * A, 0, at(0.29)], [Math.min(0.55 * A1, 0.5 * tall), 0, 0.02 * A]),
+        part("케이블 글랜드", "cylinder", "y", [0, -0.385 * A1, at(0.53)], [0.14 * A1, 0, 0.05 * A1]),
+        block("수동 전환 레버", -0.14 * A, -0.06 * A, 0.5 * A1, 0.59 * A1, at(0.18), at(0.55)),
+        part("핸들 축", "cylinder", "x", [0.51 * A, 0, wheelZ], [0.1 * A, 0, 0.18 * A]),
+        part("수동 핸들", "torus", "x", [0.6 * A, 0, wheelZ], [wheel, 0.06 * A, 0]),
+        block("핸들 살", 0.585 * A, 0.615 * A, -wheel / 2 + 0.03 * A, wheel / 2 - 0.03 * A, wheelZ - 0.025 * A, wheelZ + 0.025 * A),
+        part("핸들 손잡이", "cylinder", "x", [0.725 * A, 0, wheelZ + 0.2 * A], [0.07 * A, 0, 0.19 * A])
+      ];
+    }
+    // 틀로 만들 수 있는 도면이면 만들고 true 를 돌려줍니다. 키나 AI 가 필요 없습니다.
+    async function templateRead() {
+      const rows = await butterflyTable();
+      if (!rows) return false;
+      const hint = document.getElementById("sizeHint").value.trim();
+      const plain = (v) => v.replace(/["”″\s]/g, "").toUpperCase();
+      const found = hint && rows.find((row) => plain(hint) === `${row.dn}A` || plain(hint) === String(row.dn) || (/["”″]/.test(hint) && plain(hint) === plain(row.inch)));
+      const row = found || rows[0];
+      const parts = cleanParts(butterflyParts(row));
+      const dimensions = ["A", "A1", "H", "H1", "L", "C"].map((letter) => ({ letter, value: row[letter], meaning: "" }));
+      const spans = [["A", "x", -0.18 * row.A, 0.82 * row.A], ["A1", "y", -0.41 * row.A1, 0.59 * row.A1], ["H", "z", 0, row.H], ["H1", "z", -row.H1, 0], ["L", "y", -row.L / 2, row.L / 2]];
+      const checks = spans.map(([letter, axis, from, to]) => ({ letter, value: row[letter], axis, from, to }));
+      const check = checkDimensions(parts, dimensions, checks);
+      // ØC 는 러그 구멍 중심이 놓이는 원의 지름입니다.
+      const lug = parts.find((p) => p.name.startsWith("상부 러그"));
+      if (Math.abs(2 * Math.hypot(lug.center[0], lug.center[2]) - row.C) <= row.C * 0.005) check.ok.push("C");
+      clearResult();
+      const equipment = "전동 웨이퍼 버터플라이 밸브", used = `${row.dn}A (${row.inch})`;
+      general = { views: `${equipment} · ${used}`, parts, dimensions, checks };
+      shapeSel.value = "general";
+      buildMesh();
+      frameGeneral();
+      showGeneralFields();
+      document.getElementById("generalBox").open = true;
+      statusEl.textContent = `${equipment} ${used}. ` +
+        (hint && !found ? `표에 '${hint}' 사이즈가 없어 첫 줄로 만들었습니다. ` : !hint && rows.length > 1 ? `표의 ${rows.length}개 사이즈 중 첫 줄입니다 (AI 설정의 '만들 사이즈'로 바꿀 수 있습니다). ` : "") +
+        `표의 치수 ${check.ok.join(", ")} 를 그대로 넣었습니다. 몸통 바깥지름은 ØC에서 볼트 구멍을 뺀 값이고, 구동기 단 높이, 레버와 핸들 크기는 도면 비례로 추정한 값입니다.` +
+        (row.H2 ? ` H2 ${row.H2}은 덮개를 여는 여유 공간으로 보고 형상에 넣지 않았습니다.` : "") +
+        (check.failed.length ? ` 안 맞는 치수: ${check.failed.map((f) => f.letter).join(", ")}.` : "");
+      return true;
+    }
+
     async function interpret() {
       if (!sourceFile || !preview.width) return (statusEl.textContent = "먼저 도면을 불러오세요.");
       // 폴더를 묻는 창은 버튼을 누른 직후에만 열 수 있어 가장 먼저 합니다.
@@ -1568,6 +1661,11 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         showEngine();
       }
       clearResult();
+      // 종류별 틀이 있는 카탈로그 도면은 바로 만듭니다.
+      if (await templateRead().catch((err) => (console.warn(err), false))) {
+        analyzeBtn.disabled = false;
+        return await keep(notes, "template");
+      }
       setBusy(true);
       await new Promise((done) => setTimeout(done, 30));
       const made = await buildTrace();
@@ -3729,7 +3827,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 카탈로그 반영
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 버터플라이 틀
   </footer>
 </body>
 </html>
