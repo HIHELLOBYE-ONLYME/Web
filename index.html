@@ -124,15 +124,16 @@
           </label>
         </div>
 
-        <div class="overflow-hidden rounded-xl border border-black/10 bg-white p-2">
-          <canvas id="cadPreviewCanvas" title="누르면 크게 보기" class="max-h-44 w-full cursor-zoom-in object-contain"></canvas>
+        <div id="previewBox" class="relative overflow-hidden rounded-xl border border-black/10 bg-white p-2">
+          <button id="pagePrev" type="button" aria-label="이전 페이지" class="absolute top-1/2 z-10 hidden -translate-y-1/2 rounded-full border border-black/10 bg-white/95 px-2.5 py-3 text-xs shadow disabled:opacity-30 left-1">◀</button>
+          <button id="pageNext" type="button" aria-label="다음 페이지" class="absolute top-1/2 z-10 hidden -translate-y-1/2 rounded-full border border-black/10 bg-white/95 px-2.5 py-3 text-xs shadow disabled:opacity-30 right-1">▶</button>
+          <div id="previewPick" class="pointer-events-none absolute hidden border-2 border-[#0071e3] bg-[#0071e3]/10"></div>
+          <canvas id="cadPreviewCanvas" title="누르면 크게 보고, 도면을 끌어서 고를 수 있습니다" class="max-h-44 w-full cursor-zoom-in object-contain"></canvas>
         </div>
 
         <div id="pageBar" class="hidden items-center justify-center gap-2 text-xs">
-          <button id="pagePrev" type="button" aria-label="이전 페이지" class="rounded-lg border border-black/15 bg-white px-3 py-1 hover:bg-black/5 active:scale-95 disabled:opacity-40">◀</button>
-          <select id="pageSelect" aria-label="페이지 선택" class="rounded-lg border border-black/15 bg-white px-2 py-1"></select>
-          <button id="pageNext" type="button" aria-label="다음 페이지" class="rounded-lg border border-black/15 bg-white px-3 py-1 hover:bg-black/5 active:scale-95 disabled:opacity-40">▶</button>
-        </div>
+                    <select id="pageSelect" aria-label="페이지 선택" class="rounded-lg border border-black/15 bg-white px-2 py-1"></select>
+                  </div>
 
         <button id="analyzeBtn" type="button" class="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0071e3] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[#0062c4] active:scale-95"><span id="analyzeSpinner" class="hidden h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white"></span><span id="analyzeLabel">도면 해석</span></button>
         <div id="analyzeStatus" role="status" class="text-[11px] text-[#6e6e73] empty:hidden"></div>
@@ -234,16 +235,19 @@
   <div id="pageView" class="fixed inset-0 z-50 hidden flex-col bg-[#14171c] text-white">
     <div class="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
       <div id="viewPages" class="flex items-center gap-2">
-        <button id="viewPrev" type="button" aria-label="이전 페이지" class="rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10 active:scale-95 disabled:opacity-30">◀</button>
+        
         <span id="viewPageName" class="min-w-24 text-center"></span>
-        <button id="viewNext" type="button" aria-label="다음 페이지" class="rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10 active:scale-95 disabled:opacity-30">▶</button>
+        
       </div>
-      <span class="ml-auto text-white/50">휠 확대 · 끌어서 이동</span>
+      <span class="ml-auto text-white/50">끌어서 도면 선택 · 휠 확대 · 오른쪽 버튼으로 이동</span>
       <button id="viewFit" type="button" class="rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10 active:scale-95 disabled:opacity-30">화면에 맞춤</button>
       <button id="viewClose" type="button" class="rounded-lg bg-[#0071e3] px-4 py-1 font-medium text-white hover:bg-[#0077ed] active:scale-95">선택하기</button>
     </div>
-    <div id="viewStage" class="relative flex-1 cursor-grab touch-none select-none overflow-hidden">
+    <div id="viewStage" class="relative flex-1 cursor-crosshair touch-none select-none overflow-hidden">
       <canvas id="viewCanvas" class="absolute left-0 top-0 origin-top-left bg-white"></canvas>
+      <div id="viewPick" class="pointer-events-none absolute hidden border-2 border-[#0071e3] bg-[#0071e3]/15"></div>
+      <button id="viewPrev" type="button" aria-label="이전 페이지" class="absolute top-1/2 z-10 -translate-y-1/2 !rounded-full bg-white/20 px-4 !py-4 text-base text-white shadow-lg hover:bg-white/35 disabled:hidden left-3">◀</button>
+      <button id="viewNext" type="button" aria-label="다음 페이지" class="absolute top-1/2 z-10 -translate-y-1/2 !rounded-full bg-white/20 px-4 !py-4 text-base text-white shadow-lg hover:bg-white/35 disabled:hidden right-3">▶</button>
     </div>
   </div>
 
@@ -940,6 +944,9 @@
       const many = !!pdfDoc && pdfDoc.numPages > 1;
       pageBar.classList.toggle("hidden", !many);
       pageBar.classList.toggle("flex", many);
+      pagePrev.classList.toggle("hidden", !many);
+      pageNext.classList.toggle("hidden", !many);
+      document.getElementById("previewBox").classList.toggle("px-10", !!many);
       pagePrev.disabled = !many || pageSelect.selectedIndex === 0;
       pageNext.disabled = !many || pageSelect.selectedIndex === pdfDoc.numPages - 1;
     }
@@ -1229,7 +1236,31 @@
     const viewNext = document.getElementById("viewNext");
     let viewZoom = 1, viewX = 0, viewY = 0, viewFitZoom = 1, viewGrab = null;
     const viewing = () => !pageView.classList.contains("hidden");
-    const placeView = () => { viewCanvas.style.transform = `translate(${viewX}px, ${viewY}px) scale(${viewZoom})`; };
+    const placeView = () => { viewCanvas.style.transform = `translate(${viewX}px, ${viewY}px) scale(${viewZoom})`; showPick(); };
+    // 끌어서 고른 영역 (도면 픽셀 [x0, y0, x1, y1]). 없으면 페이지 전체를 해석합니다.
+    let picked = null, pickFrom = null;
+    const pickRegion = () => picked || [0, 0, preview.width, preview.height];
+    function pickedSheet() {
+      if (!picked) return preview;
+      const [x0, y0, x1, y1] = picked, out = document.createElement("canvas");
+      out.width = x1 - x0;
+      out.height = y1 - y0;
+      out.getContext("2d").drawImage(preview, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+      return out;
+    }
+    function showPick() {
+      const put = (el, left, top, zoom) => {
+        el.classList.toggle("hidden", !picked);
+        if (!picked) return;
+        const [x0, y0, x1, y1] = picked;
+        Object.assign(el.style, { left: `${left + x0 * zoom}px`, top: `${top + y0 * zoom}px`, width: `${(x1 - x0) * zoom}px`, height: `${(y1 - y0) * zoom}px` });
+      };
+      put(document.getElementById("viewPick"), viewX, viewY, viewZoom);
+      // 작은 미리보기는 비율을 유지한 채 가운데에 놓입니다.
+      const zoom = Math.min(preview.clientWidth / preview.width, preview.clientHeight / preview.height) || 0;
+      put(document.getElementById("previewPick"), preview.offsetLeft + (preview.clientWidth - preview.width * zoom) / 2,
+        preview.offsetTop + (preview.clientHeight - preview.height * zoom) / 2, zoom);
+    }
     function fitView() {
       viewFitZoom = viewZoom = Math.min(viewStage.clientWidth / viewCanvas.width, viewStage.clientHeight / viewCanvas.height) * 0.98 || 1;
       viewX = (viewStage.clientWidth - viewCanvas.width * viewZoom) / 2;
@@ -1237,7 +1268,9 @@
       placeView();
     }
     function syncViewBar() {
-      document.getElementById("viewPages").style.visibility = pdfDoc && pdfDoc.numPages > 1 ? "visible" : "hidden";
+      const many = pdfDoc && pdfDoc.numPages > 1;
+      document.getElementById("viewPages").style.visibility = many ? "visible" : "hidden";
+      viewPrev.style.display = viewNext.style.display = many ? "" : "none";
       document.getElementById("viewPageName").textContent = pageSelect.selectedOptions[0]?.text || "";
       viewPrev.disabled = pagePrev.disabled;
       viewNext.disabled = pageNext.disabled;
@@ -1255,7 +1288,7 @@
       pageView.classList.replace("hidden", "flex");
       drawView();
     });
-    const closeView = () => pageView.classList.replace("flex", "hidden");
+    const closeView = () => { pageView.classList.replace("flex", "hidden"); showPick(); };
     // 도면 전체에서 정면도와 측면도를 찾습니다 (긴 변 2400px).
     function findViews(canvas) {
       const W = canvas.width, H = canvas.height, d = canvas.getContext("2d").getImageData(0, 0, W, H).data;
@@ -1431,13 +1464,14 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
     async function buildTrace() {
       try {
         // 먼저 종이 전체에서 표와 제목을 뺀 그림 부분을 찾습니다.
-        const whole = await regionSheet([0, 0, preview.width, preview.height]);
+        const [left, top, right, floor] = pickRegion();
+        const whole = await regionSheet([left, top, right, floor]);
         if (framed(whole.sheet)) return false;
         const found = findViews(whole.sheet)[2];
         if (!found) return false;
         const pad = Math.max(found[2] - found[0], found[3] - found[1]) * 0.03;
-        let region = [(found[0] - pad) / whole.zoom, (found[1] - pad) / whole.zoom, (found[2] + pad) / whole.zoom, (found[3] + pad) / whole.zoom];
-        region = [Math.max(0, region[0]), Math.max(0, region[1]), Math.min(preview.width, region[2]), Math.min(preview.height, region[3])];
+        let region = [left + (found[0] - pad) / whole.zoom, top + (found[1] - pad) / whole.zoom, left + (found[2] + pad) / whole.zoom, top + (found[3] + pad) / whole.zoom];
+        region = [Math.max(left, region[0]), Math.max(top, region[1]), Math.min(right, region[2]), Math.min(floor, region[3])];
         const { sheet, g } = await regionSheet(region);
         const views = findViews(sheet), boxes = views.slice(0, 2);
         if (!boxes[0]) return false;
@@ -1512,11 +1546,11 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       tick();
       let cost = 0;
       try {
-        const scale = 2000 / Math.max(preview.width, preview.height);
+        const from = pickedSheet(), scale = 2000 / Math.max(from.width, from.height);
         const image = document.createElement("canvas");
-        image.width = Math.round(preview.width * scale);
-        image.height = Math.round(preview.height * scale);
-        image.getContext("2d").drawImage(preview, 0, 0, image.width, image.height);
+        image.width = Math.round(from.width * scale);
+        image.height = Math.round(from.height * scale);
+        image.getContext("2d").drawImage(from, 0, 0, image.width, image.height);
         const object = (properties) => ({ type: "object", properties, required: Object.keys(properties) });
         const numbers = { type: "array", items: { type: "number" } };
         const schema = object({
@@ -1576,12 +1610,33 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       viewZoom = next;
       placeView();
     }, { passive: false });
+    // 왼쪽 끌기: 도면 고르기 (누르기만 하면 해제). 오른쪽·휠 버튼 끌기: 화면 이동.
+    const atPage = (e) => {
+      const box = viewStage.getBoundingClientRect();
+      return [Math.max(0, Math.min(viewCanvas.width, (e.clientX - box.left - viewX) / viewZoom)),
+        Math.max(0, Math.min(viewCanvas.height, (e.clientY - box.top - viewY) / viewZoom))];
+    };
+    viewStage.addEventListener("contextmenu", (e) => e.preventDefault());
     viewStage.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button")) return;
+      e.preventDefault();
       viewStage.setPointerCapture(e.pointerId);
-      viewGrab = [e.clientX - viewX, e.clientY - viewY];
+      if (e.button === 0) { pickFrom = atPage(e); picked = null; showPick(); }
+      else viewGrab = [e.clientX - viewX, e.clientY - viewY];
     });
-    viewStage.addEventListener("pointermove", (e) => { if (viewGrab) { viewX = e.clientX - viewGrab[0]; viewY = e.clientY - viewGrab[1]; placeView(); } });
-    for (const type of ["pointerup", "pointercancel"]) viewStage.addEventListener(type, () => { viewGrab = null; });
+    viewStage.addEventListener("pointermove", (e) => {
+      if (viewGrab) { viewX = e.clientX - viewGrab[0]; viewY = e.clientY - viewGrab[1]; placeView(); }
+      if (!pickFrom) return;
+      const [x, y] = atPage(e), [fx, fy] = pickFrom;
+      // 화면에서 12px 보다 작게 움직이면 누르기로 봅니다.
+      picked = Math.min(Math.abs(x - fx), Math.abs(y - fy)) * viewZoom > 12
+        ? [Math.min(x, fx), Math.min(y, fy), Math.max(x, fx), Math.max(y, fy)].map(Math.round) : null;
+      showPick();
+    });
+    for (const type of ["pointerup", "pointercancel"]) viewStage.addEventListener(type, () => {
+      viewGrab = pickFrom = null;
+      statusEl.textContent = picked ? "선택한 영역만 해석합니다." : "";
+    });
     window.addEventListener("resize", () => { if (viewing()) fitView(); });
     window.addEventListener("keydown", (e) => {
       if (!viewing()) return;
@@ -1623,6 +1678,8 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
 
     function changePage(number) {
       clearResult();
+      picked = null;
+      showPick();
       showPage(number);
     }
     pageSelect.addEventListener("change", () => changePage(Number(pageSelect.value)));
@@ -1631,6 +1688,8 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
 
     async function drawSource(file) {
       sourceFile = file;
+      picked = null;
+      showPick();
       const ctx = preview.getContext("2d");
       const ticket = ++loading;
       pdfText = "";
@@ -1841,11 +1900,11 @@ Rules:
         Object.entries(FIELDS).map(([k, v]) => `- ${k}: ${v}`).join("\n");
 
       // 작은 치수 글자를 읽을 수 있게 긴 변을 2000px 로 맞춰 보냅니다.
-      const scale = 2000 / Math.max(preview.width, preview.height);
+      const from = pickedSheet(), scale = 2000 / Math.max(from.width, from.height);
       const small = document.createElement("canvas");
-      small.width = Math.round(preview.width * scale);
-      small.height = Math.round(preview.height * scale);
-      small.getContext("2d").drawImage(preview, 0, 0, small.width, small.height);
+      small.width = Math.round(from.width * scale);
+      small.height = Math.round(from.height * scale);
+      small.getContext("2d").drawImage(from, 0, 0, small.width, small.height);
 
       const useClaude = engineSel.value === "claude", claudeKey = claudeKeyNow();
       // 정밀 AI 는 그래픽 메모리에 다 들어가지 않아 훨씬 오래 걸립니다.
@@ -1964,7 +2023,7 @@ Rules:
               return box[2] - box[0] > 5 && box[3] - box[1] > 5 ? box : null;
             };
             try {
-              applyLayout(await locateParts(preview, look, (n, total) => { stage = `위치 ${n}/${total} · `; tick(); }));
+              applyLayout(await locateParts(from, look, (n, total) => { stage = `위치 ${n}/${total} · `; tick(); }));
             } catch (err) {
               document.getElementById("valveLayoutNote").textContent = "부품 위치를 읽다가 멈춰 기본 배치를 썼습니다.";
               console.warn(err);
@@ -3512,7 +3571,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 key.txt
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 영역 선택
   </footer>
 </body>
 </html>
