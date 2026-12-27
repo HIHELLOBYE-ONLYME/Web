@@ -953,7 +953,7 @@
 
     // ---- 도면 선으로 형상 만들기 (AI 없이) ----
     // 뷰 상자 안의 선에서 바깥 윤곽(속을 채운 그림자)을 만듭니다.
-    function silhouette(canvas, box) {
+    function silhouette(canvas, box, stroke = 0) {
       const [x0, y0, x1, y1] = box.map(Math.round), P = 8, W = x1 - x0 + 2 * P, H = y1 - y0 + 2 * P;
       const d = canvas.getContext("2d").getImageData(x0, y0, x1 - x0, y1 - y0).data;
       let ink = new Uint8Array(W * H);
@@ -975,7 +975,7 @@
         return pass(pass(src, 1, H, W, W), W, W, H, 1);
       };
       const raw = ink;
-      const gap = Math.max(1, Math.round(W / 350)), thin = Math.max(2, Math.round(W / 220));
+      const gap = Math.max(1, Math.round(W / 350)), thin = Math.max(2, Math.round(W / 220), stroke >= 10 ? Math.ceil(stroke / 2) + 1 : 0); // 확대되어 굵어진 중심선도 지웁니다.
       ink = morph(morph(ink, gap, true), gap, false);
       const outside = new Uint8Array(W * H), stack = [0];
       outside[0] = 1;
@@ -1295,6 +1295,11 @@
       const ink = new Uint8Array(W * H);
       for (let i = 0; i < W * H; i++) ink[i] = d[i * 4] < 236 ? 1 : 0;
 
+      // 선 굵기(가운데값). 작은 영역을 크게 확대하면 선과 화살촉이 함께 굵어집니다.
+      const thickness = new Array(41).fill(0);
+      for (let x = 0; x < W; x += 3) for (let y = 0, r = 0; y < H; y++) if (ink[y * W + x]) r++; else { if (r > 0 && r <= 40) thickness[r]++; r = 0; }
+      let stroke = 0;
+      for (let c = 0, half = thickness.reduce((a, b) => a + b, 0) / 2; c < half; ) c += thickness[++stroke];
       // 0) 표 지우기: 폭이 같은 긴 가로줄 4개 이상에 세로줄 3개 이상이 지나가는 곳입니다.
       const rows = [];
       for (let y = 0; y < H; y++) {
@@ -1330,20 +1335,23 @@
         const N = flat ? W : H, M = flat ? H : W;
         const at = (i, j) => (i >= 0 && i < N && j >= 0 && j < M ? ink[flat ? j * W + i : i * W + j] : 0);
         // 화살촉: 줄 끝 가까이에서 줄의 위아래 양쪽으로 조금 벌어진 점이 있습니다.
-        const arrow = (end, j, step, half) => {
+        const sized = (end, j, step, half, s) => {
           // 줄 자체의 굵기(가운데 쪽에서 잰 값)보다 두꺼워지는 곳이 화살촉입니다.
-          const width = (i, dir) => { let n = 0; while (n < 14 && at(i, j + dir * (n + 1))) n++; return n; };
-          const far = (dir) => Math.min(...[30, 37, 44].map((k) => width(end + step * k, dir)));
+          const width = (i, dir) => { let n = 0; while (n < 14 * s && at(i, j + dir * (n + 1))) n++; return n; };
+          const far = (dir) => Math.min(...[30, 37, 44].map((k) => width(end + step * k * s, dir)));
           const a0 = far(-1), b0 = far(1);
           let up = 0, left = 0, right = 0; // 작게 그려진 도면은 화살촉이 한쪽만 남기도 합니다.
-          for (let k = 4; k <= 24; k++) {
+          let lowA = 99, lowB = 99, growA = false, growB = false; // 화살촉은 끝에서 안쪽으로 갈수록 넓어지고, 둥근 모서리는 좁아집니다.
+          for (let k = 4 * s; k <= 24 * s; k += s) {
             const a = width(end + step * k, -1), b = width(end + step * k, 1);
-            if (a > a0 && b > b0 && a + b >= a0 + b0 + 3 && a <= 12 && b <= 12) up++;
-            if (a >= a0 + 3 && a <= 12 && b <= b0 + 1) left++;
-            if (b >= b0 + 3 && b <= 12 && a <= a0 + 1) right++;
+            if (a > a0 && b > b0 && a + b >= a0 + b0 + 3 && a <= 12 * s && b <= 12 * s) up++;
+            if (a >= a0 + 3 && a <= 12 * s && b <= b0 + 1) { left++; if (a >= lowA + 2) growA = true; lowA = Math.min(lowA, a); }
+            if (b >= b0 + 3 && b <= 12 * s && a <= a0 + 1) { right++; if (b >= lowB + 2) growB = true; lowB = Math.min(lowB, b); }
           }
-          return up >= 3 || (half && ((left >= 6 && left <= 18) || (right >= 6 && right <= 18)));
+          return up >= 3 || (half && (((growA || stroke < 10) && left >= 6 && left <= 18) || ((growB || stroke < 10) && right >= 6 && right <= 18)));
         };
+        // 선이 굵게 확대된 도면은 화살촉도 크므로 두 배 크기로도 찾습니다.
+        const arrow = (end, j, step, half) => sized(end, j, step, half, 1) || (stroke >= 10 && sized(end, j, step, half, 2));
         const crosses = (end, j) => [-4, -2, 0, 2, 4].some((o) => {
           let a = 0, b = 0;
           while (a < 40 && at(end + o, j - a - 1)) a++;
@@ -1362,7 +1370,7 @@
               // 한쪽 화살촉만 보여도 반대쪽 끝이 보조선에 닿아 있으면 치수선입니다.
               const long = e - i >= minRun * 2.3;
 const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, j, 1, true), arrow(e, j, -1, true) || arrow(e - 8, j, -1, true) || arrow(e + 8, j, -1, true)];
-              if ((long && faint[0] && faint[1]) || (head && tail) || (long && ((head && crosses(e, j)) || (tail && crosses(i, j))))) erase.push([flat, i, e, j]);
+              if (((long && faint[0] && faint[1]) || (head && tail) || (long && ((head && crosses(e, j)) || (tail && crosses(i, j)))))) erase.push([flat, i, e, j, head && tail]);
             }
             i = e + 1;
           }
@@ -1422,10 +1430,12 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       if (!views.length) return [null, null, null];
       const level = (a, b) => Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > (a.y1 - a.y0) * 0.5; // 같은 높이에 나란히
       const pair = views.slice(1).find((v) => level(views[0], v));
-      const [front, side] = !pair ? [views[0], null] : [views[0], pair].sort((a, b) => b.x1 - b.x0 - (a.x1 - a.x0));
+      // 정면도는 보통 왼쪽에 놓입니다. 오른쪽 것이 훨씬 넓을 때만 그쪽을 정면도로 봅니다.
+      const [first, next] = !pair ? [views[0], null] : [views[0], pair].sort((a, b) => a.x0 - b.x0);
+      const [front, side] = next && next.x1 - next.x0 > (first.x1 - first.x0) * 1.3 ? [next, first] : [first, next];
       const box = (g) => g && [Math.max(0, g.x0 - 3), Math.max(0, g.y0 - 3), Math.min(W, g.x1 + 4), Math.min(H, g.y1 + 4)];
       const all = [Math.min(...views.map((v) => v.x0)), Math.min(...views.map((v) => v.y0)), Math.max(...views.map((v) => v.x1)), Math.max(...views.map((v) => v.y1))];
-      return Object.assign([box(front), box(side), all], { dims: erase });
+      return Object.assign([box(front), box(side), all], { dims: erase, stroke });
     }
     // 도면의 일부(preview 픽셀 좌표)를 긴 변 2400px 로 다시 그립니다. PDF 는 원본에서 그려서 선이 선명합니다.
     async function regionSheet([x0, y0, x1, y1]) {
@@ -1442,6 +1452,13 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         const scale = (2400 / Math.max(base.width, base.height)) * zoom;
         await page.render({ canvasContext: g, viewport: page.getViewport({ scale, offsetX: -x0 * zoom, offsetY: -y0 * zoom }) }).promise;
       } else g.drawImage(preview, x0, y0, x1 - x0, y1 - y0, 0, 0, sheet.width, sheet.height);
+      // 카탈로그의 색칠(제목 띠, 표의 줄무늬, 사진의 밝은 곳)은 도면 선이 아니므로 지웁니다.
+      const shade = g.getImageData(0, 0, sheet.width, sheet.height), d = shade.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const hi = Math.max(d[i], d[i + 1], d[i + 2]), lo = Math.min(d[i], d[i + 1], d[i + 2]);
+        if (hi - lo > 20 && d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11 > 140) d[i] = d[i + 1] = d[i + 2] = 255;
+      }
+      g.putImageData(shade, 0, 0);
       return { sheet, g, zoom };
     }
     // 테두리를 두른 제작 도면인지 (네 변 가까이에 종이를 가로지르는 긴 선). 뷰와 표가 많아 선 따기 대신 AI 가 읽습니다.
@@ -1477,8 +1494,13 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         if (!boxes[0]) return false;
         // 치수선은 지우고 따야 치수선과 보조선 사이가 형상으로 채워지지 않습니다.
         g.fillStyle = "#fff";
-        // 뷰의 맨 위·아래에 걸친 가로 치수선만 지웁니다. 안쪽 선은 형상일 수 있습니다.
-        for (const [flat, a, e, j] of views.dims) if (flat && boxes.some((box) => box && e > box[0] && a < box[2] && Math.min(Math.abs(j - box[1]), Math.abs(j - box[3])) < (box[3] - box[1]) * 0.03)) g.fillRect(a, j - 3, e - a, 7);
+        const wide = views.stroke >= 10 ? 18 : 5; // 크게 확대된 도면은 화살촉까지 덮습니다.
+        // 뷰의 가장자리에 걸친 치수선만 지웁니다 (위아래의 가로선, 양 끝 화살촉이 뚜렷한 좌우의 세로선). 안쪽 선은 형상일 수 있습니다.
+        for (const [flat, a, e, j, sure] of views.dims) if ((flat || sure) && boxes.some((box) => {
+          if (!box) return false;
+          const [u0, v0, u1, v1] = flat ? box : [box[1], box[0], box[3], box[2]]; // u: 선 방향, v: 선과 수직
+          return e > u0 && a < u1 && Math.min(Math.abs(j - v0), Math.abs(j - v1)) < (v1 - v0) * 0.04;
+        })) flat ? g.fillRect(a, j - wide, e - a, wide * 2 + 1) : g.fillRect(j - wide, a, wide * 2 + 1, e - a);
         const [a, b] = boxes;
         // 두 뷰는 같은 높이에서 잘라야 측면도의 줄이 정면도와 맞습니다.
         if (b) { a[1] = b[1] = Math.min(a[1], b[1]); a[3] = b[3] = Math.max(a[3], b[3]); }
@@ -1488,7 +1510,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           cut.getContext("2d").drawImage(sheet, b[0], b[1], w, h, 0, 0, w, h);
           g.save(); g.translate(b[0] + w, b[1]); g.scale(-1, 1); g.drawImage(cut, 0, 0); g.restore();
         }
-        const [f, t] = boxes.map((box) => box && silhouette(sheet, box));
+        const [f, t] = boxes.map((box) => box && silhouette(sheet, box, views.stroke));
         const parts = cleanParts(traceParts(f, t, 1));
         if (!parts.length) return false;
         clearResult();
@@ -3091,21 +3113,14 @@ Rules:
         request.onerror = () => fail(request.error);
       };
     });
-    let libraryDir = null;
-    handleStore("readonly", (store) => store.get("library")).then((h) => { libraryDir = h || null; }).catch(() => {});
-
     async function library() {
-      const options = { mode: "readwrite" };
-      if (libraryDir && (await libraryDir.queryPermission(options)) !== "granted" && (await libraryDir.requestPermission(options)) !== "granted") throw new Error("폴더 권한이 필요합니다.");
-      if (!libraryDir) {
-        libStatus.textContent = "D:\\CLAUDE_WEB 폴더를 고르세요.";
-        const picked = await window.showDirectoryPicker({ id: "hyeon-library", mode: "readwrite" });
-        libraryDir = picked.name.toLowerCase() === "library" ? picked : await picked.getDirectoryHandle("library", { create: true });
-        await handleStore("readwrite", (store) => store.put(libraryDir, "library")).catch(() => {});
-      }
+      // D:\CLAUDE_WEB 하나만 고르면 키, 학습 메모, 라이브러리가 모두 그 안에서 동작합니다.
+      const root = await openRoot((text) => (libStatus.textContent = text));
+      if (!root) throw new Error("폴더 권한이 필요합니다.");
+      const dir = await root.getDirectoryHandle("library", { create: true });
       // 저장 폴더가 git 저장소 안에 있어도 올라가지 않게 합니다.
-      await writeFile(libraryDir, ".gitignore", "*\n");
-      return libraryDir;
+      await writeFile(dir, ".gitignore", "*\n");
+      return dir;
     }
     async function writeFile(dir, name, data) {
       const out = await (await dir.getFileHandle(name, { create: true })).createWritable();
@@ -3571,7 +3586,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 영역 선택
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 작은 도면
   </footer>
 </body>
 </html>
