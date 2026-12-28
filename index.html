@@ -704,7 +704,7 @@
     }
 
     // ---- 도면 형상: AI 가 읽은 기본 입체를 조합합니다 (도면 좌표: X 폭, Y 깊이, Z 높이) ----
-    let general = null, generalPick = -1, dragLift = null;
+    let general = null, generalPick = -1, dragLift = null, multi = null; // multi: 합치려고 고른 부품 번호들
     const PART_COLORS = [0x2563eb, 0x64748b, 0x7c3aed, 0x0f766e, 0xb45309, 0x475569, 0x0369a1, 0x9f1239];
     const SIZE_NAMES = {
       box: ["가로 X", "세로 Y", "높이 Z"], hexa: ["가로 X", "세로 Y", "높이 Z"], cylinder: ["지름", "안지름", "길이"], cone: ["시작 지름", "끝 지름", "길이"],
@@ -764,6 +764,98 @@
         close(a, at, (u, v, cross) => (round(u.p) && round(v.p) ? Math.max(span * 0.08, 2.5 * Math.min(...[u, v].map((w) => Math.max(...cross.map((i) => w.e[i][2] - w.e[i][0]))))) : 0));
       }
       return kept;
+    }
+
+    // ---- 조립: 화면에 보이기 전에 전체가 한 덩어리인지 검사하고 고칩니다. ----
+    // 감싸는 상자로 본 두 부품이 면으로 맞닿거나 겹치는가
+    function joinedBoxes(u, v) {
+      const gaps = [0, 1, 2].map((i) => Math.max(u[i][0], v[i][0]) - Math.min(u[i][2], v[i][2]));
+      return Math.max(...gaps) <= 0.6 && gaps.filter((g) => g < -0.5).length >= 2;
+    }
+    // 서로 이어진 부품끼리의 묶음. 큰 묶음(몸통 쪽)이 먼저입니다.
+    function clusters(parts) {
+      const boxes = parts.map(partExtent), seen = new Set(), groups = [];
+      const volume = (i) => boxes[i].reduce((n, [low, , high]) => n * (high - low), 1);
+      parts.forEach((_, start) => {
+        if (seen.has(start)) return;
+        const group = [start];
+        seen.add(start);
+        for (let n = 0; n < group.length; n++) parts.forEach((__, j) => { if (!seen.has(j) && joinedBoxes(boxes[group[n]], boxes[j])) { seen.add(j); group.push(j); } });
+        groups.push({ items: group.map((i) => parts[i]), volume: group.reduce((sum, i) => sum + volume(i), 0) });
+      });
+      return groups.sort((a, b) => b.volume - a.volume);
+    }
+    // 같은 축의 원통이 서로 파고들면, 가는 쪽을 굵은 쪽의 면에서 끝나게 자릅니다.
+    function trimOverlaps(parts, marks) {
+      const kept = parts.map((p) => ({ ...p, center: [...p.center], size: [...p.size] }));
+      const round = (p) => p.type === "cylinder" && Math.abs(p.tilt || 0) <= 0.5;
+      const onMark = (a, v) => marks.some(([i, m]) => i === a && Math.abs(v - m) <= 0.6);
+      for (const thin of [...kept].filter(round)) {
+        const a = "xyz".indexOf(thin.axis);
+        for (const wide of kept) {
+          if (wide === thin || !round(wide) || wide.axis !== thin.axis || thin.size[0] > wide.size[0] + 0.5) continue;
+          if ([0, 1, 2].some((i) => i !== a && Math.abs(wide.center[i] - thin.center[i]) > 2)) continue;
+          let lo = thin.center[a] - thin.size[2] / 2, hi = lo + thin.size[2];
+          const from = wide.center[a] - wide.size[2] / 2, to = from + wide.size[2];
+          if (Math.min(hi, to) - Math.max(lo, from) <= 0.6) continue;
+          if (lo >= from - 0.6 && hi <= to + 0.6) { // 속에 다 들어가 보이지 않는 토막
+            if (!onMark(a, lo) && !onMark(a, hi)) { kept.splice(kept.indexOf(thin), 1); break; }
+            continue;
+          }
+          if (lo < from && hi <= to + 0.6 && !onMark(a, hi)) hi = from;
+          else if (hi > to && lo >= from - 0.6 && !onMark(a, lo)) lo = to;
+          thin.center[a] = (lo + hi) / 2;
+          thin.size[2] = hi - lo;
+        }
+      }
+      return kept;
+    }
+    // 떨어져 있는 묶음은 가장 가까운 곳에서 받침(상자)으로 잇습니다. 읽은 부품의 위치와 치수는 건드리지 않습니다.
+    function connectLoose(parts, marks) {
+      let kept = [...parts];
+      for (let guard = 0; guard < 40; guard++) {
+        const [body, ...loose] = clusters(kept);
+        if (!loose.length) break;
+        let best = null;
+        for (const group of loose) for (const p of body.items) for (const q of group.items) {
+          const u = partExtent(p), v = partExtent(q);
+          const gaps = [0, 1, 2].map((i) => Math.max(u[i][0], v[i][0]) - Math.min(u[i][2], v[i][2]));
+          const far = Math.hypot(...gaps.map((g) => Math.max(0, g)));
+          if (!best || far < best.far) best = { group, u, v, gaps, far };
+        }
+        const { group, u, v, gaps } = best;
+        // 아주 작은 조각은 잇지 않고 버립니다 (치수를 받치는 것은 남깁니다).
+        const holdsMark = group.items.some((p) => marks.some(([i, m]) => partExtent(p)[i].some((x) => Math.abs(x - m) <= 0.6)));
+        if (group.volume < body.volume * 0.002 && !holdsMark) { kept = kept.filter((p) => !group.items.includes(p)); continue; }
+        const sides = [u, v].flatMap((e) => e.map(([low, , high]) => high - low));
+        const thick = Math.max(2, Math.min(...sides) * 0.6);
+        // 겹치는 방향은 겹친 곳의 가운데, 벌어진 방향은 각 부품 안쪽에서 시작하고 끝납니다.
+        const inside = (e, other, i) => {
+          if (gaps[i] < -0.5) return (Math.max(e[i][0], other[i][0]) + Math.min(e[i][2], other[i][2])) / 2;
+          const inset = Math.min(thick / 2, (e[i][2] - e[i][0]) / 2);
+          return e[i][0] + e[i][2] < other[i][0] + other[i][2] ? e[i][2] - inset : e[i][0] + inset;
+        };
+        const at = [0, 1, 2].map((i) => inside(u, v, i)), goal = [0, 1, 2].map((i) => inside(v, u, i));
+        const steps = [0, 1, 2].filter((i) => Math.abs(goal[i] - at[i]) > 0.01).sort((a, b) => gaps[b] - gaps[a]);
+        const single = gaps.filter((g) => g >= -0.5).length === 1;
+        for (const i of single ? steps.slice(0, 1) : steps) {
+          const center = [...at], size = [thick, thick, thick];
+          if (single) { // 한 방향으로만 벌어졌으면 마주 보는 면 사이를 채웁니다.
+            const low = Math.min(u[i][2], v[i][2]), high = Math.max(u[i][0], v[i][0]);
+            center[i] = (low + high) / 2;
+            size[i] = Math.max(high - low, 1);
+          } else {
+            center[i] = (at[i] + goal[i]) / 2;
+            size[i] = Math.abs(goal[i] - at[i]) + thick;
+            at[i] = goal[i];
+          }
+          kept.push({ name: "연결 받침", type: "box", axis: "z", center, size, tilt: 0, profile: [] });
+        }
+      }
+      return kept;
+    }
+    function assemble(parts, marks) {
+      return parts.length < 2 ? parts : connectLoose(trimOverlaps(parts, marks), marks);
     }
 
     function tidyParts(parts, checks = []) {
@@ -861,7 +953,7 @@
           else if (!marks.some(([i, v]) => i === a && Math.abs(best.face - v) <= 0.6) && ["box", "cylinder"].includes(best.q.type)) grow(best.q, tip, -out);
         }
       }
-      return closeLines(kept, marks, span);
+      return assemble(closeLines(kept, marks, span), marks);
     }
     // 값이 모자라거나 크기가 없는 부품은 버립니다.
     function cleanParts(list) {
@@ -975,7 +1067,7 @@
     function buildGeneral() {
       const group = new THREE.Group();
       (general?.parts || []).forEach((part, i) => {
-        const color = i === generalPick ? 0xfde047 : PART_COLORS[i % PART_COLORS.length];
+        const color = i === generalPick || multi?.has(i) ? 0xfde047 : PART_COLORS[i % PART_COLORS.length];
         const mesh = new THREE.Mesh(partGeometry(part), new THREE.MeshStandardMaterial({ color, metalness: 0.2, roughness: 0.55, flatShading: true, side: THREE.DoubleSide, ...BEHIND }));
         mesh.position.set(...part.center);
         mesh.rotation.y = ((part.tilt || 0) * Math.PI) / 180; // 정면도에서 기울어진 정도: +Z 가 +X 쪽으로
@@ -2925,7 +3017,8 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         showGeneralFields();
         document.getElementById("generalBox").open = true;
         const names = (letters) => [...new Set(letters)].join(", ");
-        statusEl.textContent = `${data.equipment} (${data.size_used}). 도면 치수 중 ${new Set(check.ok).size}개가 형상에 맞게 들어간 것을 확인했습니다.` +
+        const pieces = clusters(parts).length; // 조립 검사
+        statusEl.textContent = (pieces === 1 ? "조립 검사 통과. " : `조립 검사: 떨어진 덩어리가 ${pieces - 1}개 남았습니다. `) + `${data.equipment} (${data.size_used}). 도면 치수 중 ${new Set(check.ok).size}개가 형상에 맞게 들어간 것을 확인했습니다.` +
           (check.failed.length ? ` 안 맞는 치수: ${names(check.failed.map((f) => f.letter))}.` : "") +
           (check.unchecked.length ? ` 확인 못 한 치수: ${names(check.unchecked)}.` : "") +
           (data.note ? ` ${data.note}` : "") + ` 비용 약 $${cost.toFixed(2)}`;
@@ -4052,7 +4145,72 @@ Rules:
       const hit = ray.intersectObjects(meshes, false)[0];
       return hit ? meshes.indexOf(hit.object) : -1;
     }
+    // ---- 여러 부품을 골라 원통 1개로 합치기 ----
+    // 길이 방향은 고른 것 전체를 덮어 사이의 빈 곳이 없어지고, 지름과 중심은 긴 토막일수록 크게 반영합니다.
+    function mergeRound(parts) {
+      const boxes = parts.map(partExtent);
+      const low = [0, 1, 2].map((i) => Math.min(...boxes.map((e) => e[i][0]))), high = [0, 1, 2].map((i) => Math.max(...boxes.map((e) => e[i][2])));
+      const same = parts.every((p) => (p.type === "cylinder" || p.type === "cone") && p.axis === parts[0].axis);
+      const spread = [0, 1, 2].map((i) => Math.max(...boxes.map((e) => e[i][1])) - Math.min(...boxes.map((e) => e[i][1])));
+      const a = same ? "xyz".indexOf(parts[0].axis) : spread.indexOf(Math.max(...spread));
+      const others = [0, 1, 2].filter((i) => i !== a);
+      const weight = boxes.map((e) => Math.max(1, e[a][2] - e[a][0])), total = weight.reduce((n, w) => n + w, 0);
+      const mean = (value) => boxes.reduce((n, e, k) => n + value(e) * weight[k], 0) / total;
+      const center = [0, 1, 2].map((i) => (i === a ? (low[i] + high[i]) / 2 : mean((e) => e[i][1])));
+      const d = mean((e) => Math.max(...others.map((i) => e[i][2] - e[i][0])));
+      const longest = parts[weight.indexOf(Math.max(...weight))];
+      return { name: longest.name, type: "cylinder", axis: "xyz"[a], center, size: [Math.round(d * 10) / 10, 0, high[a] - low[a]], tilt: 0, profile: [] };
+    }
+    function toggleMulti(i) {
+      if (!multi) {
+        const open = edgeBox.dataset.part === undefined ? -1 : Number(edgeBox.dataset.part);
+        closeEdge();
+        cancelCut();
+        clearSub();
+        multi = new Set(open >= 0 ? [open] : []);
+        generalPick = -1;
+        if (open === i) i = -1;
+      }
+      if (i >= 0) multi.has(i) ? multi.delete(i) : multi.add(i);
+      edgeBox.dataset.part = [...multi][0] ?? 0;
+      edgeBox.classList.replace("w-44", "w-56");
+      rebuildGeneral();
+      fillMulti();
+      const hidden = edgeBox.classList.contains("hidden");
+      edgeBox.classList.remove("hidden");
+      if (hidden) { edgeBox.style.left = "8px"; edgeBox.style.top = "8px"; }
+    }
+    function fillMulti() {
+      const chosen = [...multi].map((i) => general.parts[i]).filter(Boolean);
+      const title = document.createElement("div");
+      title.className = "text-[12px] font-semibold text-[#1d1d1f]";
+      title.textContent = `${chosen.length}개 선택`;
+      const hint = document.createElement("p");
+      hint.className = "text-[10px] text-[#6e6e73]";
+      hint.textContent = "합칠 부품을 3D 에서 차례로 누르세요. 다시 누르면 빠집니다.";
+      const join = document.createElement("button");
+      join.type = "button";
+      join.textContent = "원통 1개로 합치기";
+      join.disabled = chosen.length < 2;
+      join.className = "primary w-full rounded-lg border border-black/10 px-2 py-1 font-semibold disabled:opacity-40";
+      join.addEventListener("click", () => {
+        remember();
+        const made = mergeRound(chosen);
+        general.parts = [...general.parts.filter((p) => !chosen.includes(p)), made];
+        const at = general.parts.length - 1;
+        closePart();
+        openPart(at, 0, 0); // 합친 원통의 지름과 길이를 바로 고칠 수 있게
+        applyEdit();
+      });
+      const stop = document.createElement("button");
+      stop.type = "button";
+      stop.textContent = "취소";
+      stop.className = "w-full rounded-lg border border-black/10 px-2 py-1 hover:bg-black/5";
+      stop.addEventListener("click", closePart);
+      edgeBox.replaceChildren(title, hint, join, stop);
+    }
     function closePart() {
+      if (multi) { multi = null; if (general) rebuildGeneral(); }
       if (edgeBox.dataset.part === undefined) return;
       cancelCut();
       clearSub();
@@ -4062,6 +4220,7 @@ Rules:
       if (generalPick !== -1) { generalPick = -1; if (general) rebuildGeneral(); }
     }
     function openPart(i, x, y) {
+      multi = null;
       closeEdge();
       cancelCut();
       clearSub();
@@ -4080,6 +4239,7 @@ Rules:
     }
     function fillPartBox() {
       if (edgeBox.dataset.part === undefined) return;
+      if (multi) return fillMulti();
       const i = Number(edgeBox.dataset.part), part = general?.parts[i];
       if (!part) return closePart();
       const control = "w-full rounded-lg border border-black/15 px-1.5 py-1 font-mono text-[11px]";
@@ -4169,7 +4329,8 @@ Rules:
       inner.append(grid(2, kinds), grid(2, [number("기울기 (도)", part.tilt || 0, (v) => (part.tilt = v))]));
       more.append(summary, inner);
       more.addEventListener("toggle", () => (moreOpen = more.open));
-      edgeBox.replaceChildren(head, cut && cut.part === i ? cutFields(part) : subFields(part, number), ...lineButton, grid(3, sizes), grid(3, places), more);
+      const gather = action("다른 부품과 합치기 (Shift+클릭)", () => toggleMulti(-1), "w-full text-[11px] hover:bg-black/5");
+      edgeBox.replaceChildren(head, cut && cut.part === i ? cutFields(part) : subFields(part, number), ...lineButton, grid(3, sizes), grid(3, places), more, gather);
     }
     function copyPart() {
       const i = Number(edgeBox.dataset.part), part = general.parts[i];
@@ -4186,7 +4347,8 @@ Rules:
     }
     function removePart() {
       remember();
-      general.parts.splice(Number(edgeBox.dataset.part), 1);
+      if (multi) general.parts = general.parts.filter((_, i) => !multi.has(i));
+      else general.parts.splice(Number(edgeBox.dataset.part), 1);
       closePart();
       applyEdit();
     }
@@ -4954,7 +5116,7 @@ Rules:
     renderer.domElement.addEventListener("pointermove", (e) => {
       if (e.buttons) return;
       if (editing()) {
-        const picked = edgeBox.dataset.part === undefined ? -1 : Number(edgeBox.dataset.part);
+        const picked = edgeBox.dataset.part === undefined || multi ? -1 : Number(edgeBox.dataset.part);
         const over = picked >= 0 && partAt(e.clientX, e.clientY) === picked ? subAt(picked, e.clientX, e.clientY) : null;
         drawMark(marks.hover, over && !(sub && gizmo.axis) ? { ...subShape(general.parts[picked], meshOf(picked), over), opacity: 0.18 } : null, 0xffffff);
         renderer.domElement.style.cursor = partAt(e.clientX, e.clientY) < 0 ? "" : "pointer";
@@ -4972,6 +5134,7 @@ Rules:
       if (editing()) {
         if (gizmoDown) return;
         const i = partAt(e.clientX, e.clientY), open = edgeBox.dataset.part === undefined ? -1 : Number(edgeBox.dataset.part);
+        if (multi || e.shiftKey || e.ctrlKey || e.metaKey) return i >= 0 ? toggleMulti(i) : undefined; // 여러 개 고르기
         if (cut && cut.part === open && !roundKind(general.parts[open])) { // 선을 넣을 모서리를 고르는 중
           if (startCut(open, e.clientX, e.clientY)) return fillPartBox();
           if (i === open) return;
@@ -6263,7 +6426,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 P 화살표·축 연결
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 합치기·조립 검사
   </footer>
 </body>
 </html>
