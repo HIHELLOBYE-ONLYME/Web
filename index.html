@@ -2765,6 +2765,61 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       return { ok, failed, unchecked: dimensions.map((d) => d.letter).filter((letter) => !done.has(letter)) };
     }
 
+    // ---- 굳이 필요 없는 세부 정리: 핸들휠 살, 비스듬한 선을 흉내 낸 작은 조각의 계단 ----
+    function simplifySteps(parts) {
+      const extents = new Map(parts.map((p) => [p, partExtent(p)]));
+      const span = (p, i) => extents.get(p)[i][2] - extents.get(p)[i][0], mid = (p, i) => (extents.get(p)[i][0] + extents.get(p)[i][2]) / 2;
+      const longest = (p) => Math.max(span(p, 0), span(p, 1), span(p, 2));
+      const drop = new Set(), add = [];
+      // 1) 핸들휠: 원판 안쪽의 작은 조각(살)은 모두 빼고, 원판이 뜨지 않게 가운데 허브 원통 하나를 둡니다.
+      for (const w of parts) {
+        if (w.type !== "torus" && w.type !== "cylinder") continue;
+        const D = w.size[0], thick = w.type === "torus" ? w.size[1] : w.size[2], a = "xyz".indexOf(w.axis);
+        const named = /핸들|핸드|휠|wheel/i.test(w.name), flange = /플랜지|flange/i.test(w.name);
+        if (w.tilt || flange || !(D > 0) || thick > D * 0.35 || !(named || w.type === "torus")) continue;
+        const cross = [0, 1, 2].filter((i) => i !== a), radius = (p) => Math.hypot(...cross.map((i) => mid(p, i) - mid(w, i)));
+        const inside = parts.filter((p) => p !== w && !drop.has(p) && longest(p) < D * 0.35 && radius(p) <= D * 0.6 && Math.abs(mid(p, a) - mid(w, a)) <= D * 0.6);
+        const hub = (p) => p.type === "cylinder" && p.axis === w.axis && radius(p) <= D * 0.08;
+        const off = inside.filter((p) => !hub(p) && radius(p) > D * 0.08);
+        const back = off.filter((p) => mid(p, a) >= mid(w, a)), side = back.length * 2 >= off.length ? 1 : -1; // 손잡이(반대쪽)는 남깁니다.
+        const spokes = off.filter((p) => (mid(p, a) - mid(w, a)) * side >= -thick);
+        if (spokes.length < 3) continue;
+        for (const p of spokes) drop.add(p);
+        const face = mid(w, a) + (side * thick) / 2;
+        const reach = side > 0 ? Math.max(...spokes.map((p) => extents.get(p)[a][2])) : Math.min(...spokes.map((p) => extents.get(p)[a][0]));
+        if ((reach - face) * side > 1) {
+          const center = [0, 1, 2].map((i) => (i === a ? (face + reach) / 2 : mid(w, i)));
+          add.push({ name: "핸들 허브", type: "cylinder", axis: w.axis, center, size: [Math.round(D * 0.18), 0, Math.abs(reach - face)], tilt: 0, profile: [] });
+        }
+      }
+      // 2) 그 밖의 계단: 비슷한 작은 조각 셋 이상이 한 줄로 비스듬히 이어지면 기운 원통 하나로 (정면에서 보이는 방향만).
+      const whole = Math.max(...[0, 1, 2].map((i) => Math.max(...parts.map((p) => extents.get(p)[i][2])) - Math.min(...parts.map((p) => extents.get(p)[i][0]))));
+      const small = parts.filter((p) => !drop.has(p) && !p.tilt && (p.type === "box" || p.type === "cylinder") && longest(p) < whole * 0.1);
+      const next = (p, q) => {
+        const dx = mid(q, 0) - mid(p, 0), dz = mid(q, 2) - mid(p, 2), size = Math.max(longest(p), longest(q));
+        return Math.abs(mid(q, 1) - mid(p, 1)) <= size * 0.5 && Math.abs(dx) > size * 0.2 && Math.abs(dz) > size * 0.2 && Math.hypot(dx, dz) <= size * 1.8 && longest(p) < longest(q) * 2 && longest(q) < longest(p) * 2;
+      };
+      for (const start of [...small].sort((p, q) => mid(p, 2) - mid(q, 2))) {
+        if (drop.has(start)) continue;
+        const chain = [start];
+        for (let grew = true; grew;) {
+          grew = false;
+          const last = chain[chain.length - 1];
+          const q = small.find((c) => !drop.has(c) && !chain.includes(c) && mid(c, 2) > mid(last, 2) && next(last, c) &&
+            (chain.length < 2 || Math.sign(mid(c, 0) - mid(last, 0)) === Math.sign(mid(chain[1], 0) - mid(chain[0], 0))));
+          if (q) { chain.push(q); grew = true; }
+        }
+        if (chain.length < 3) continue;
+        const a = chain[0], b = chain[chain.length - 1];
+        const dx = mid(b, 0) - mid(a, 0), dz = mid(b, 2) - mid(a, 2), long = Math.hypot(dx, dz);
+        const thick = chain.reduce((n, p) => n + Math.min(span(p, 0), span(p, 2)), 0) / chain.length;
+        for (const p of chain) drop.add(p);
+        add.push({ name: a.name, type: "cylinder", axis: "z", center: [(mid(a, 0) + mid(b, 0)) / 2, mid(a, 1), (mid(a, 2) + mid(b, 2)) / 2],
+          size: [Math.round(thick), 0, Math.round(long + thick)], tilt: Math.round((Math.atan2(dx, dz) * 1800) / Math.PI) / 10, profile: [] });
+      }
+      return drop.size ? [...parts.filter((p) => !drop.has(p)), ...add] : parts;
+    }
+
     // ---- 도면에 적힌 치수는 형상에서 정확히 그 값이어야 합니다 ----
     // 각 치수의 두 끝을 도면 값만큼 벌려 놓고, 그 끝에 있는 모든 면을 함께 옮깁니다 (맞닿은 부품은 계속 맞닿습니다).
     // 0(중심선)에서 가까운 쪽을 고정하고, 가운데 대칭 치수는 양쪽으로 나눕니다. reach: 이만큼 벗어난 면까지 끌어옵니다.
@@ -3224,7 +3279,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
     // ---- 자주 쓰는 종류의 부품 구성 틀: 무엇이 따로 있어야 하는지만 정하고, 크기와 위치는 도면에서 읽습니다. ----
     const VALVE_FRAMES = "Typical build-up by type. Pick the type that matches the drawing and go through its items one by one. Each item is its own part (never fuse two items into one box); include an item only if the drawing shows it.\n" +
       "- Globe or angle control valve with diaphragm actuator: two pipe flanges, body, bonnet flange and neck, yoke (two legs and top and bottom plates, open in the middle), stem and coupling, lower diaphragm case, rim, upper case, top cap, positioner box, regulator box, gauges.\n" +
-      "- Electric control valve, 2-way or 3-way: pipe flanges (3-way has a third flange, usually below), body, bonnet, mounting flange, yoke pillars or rods, stem, thrust tube, gear housing, motor box (sticks out to one side, its own height and depth), top cover, terminal box, handwheel (rim or disc, hub, shaft, grip).\n" +
+      "- Electric control valve, 2-way or 3-way: pipe flanges (3-way has a third flange, usually below), body, bonnet, mounting flange, yoke pillars or rods, stem, thrust tube, gear housing, motor box (sticks out to one side, its own height and depth), top cover, terminal box, handwheel (one disc or rim, one hub, shaft, grip; no spokes, no stair of small pieces).\n" +
       "- Butterfly valve: wafer or lug body ring, lugs, neck, mounting flange, then lever, or gear box with handwheel, or actuator.\n" +
       "- Check valve: two flanges or ferrules, body, inclined or top cover with its flange. No actuator.\n" +
       "- Ball or sanitary valve: two end ferrules or flanges, centre body, stem neck, then lever handle or actuator.\n" +
@@ -3265,7 +3320,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         "taper: cone [diameter at the low end, diameter at the high end] in pixels, dish [0 pointing +axis or 1 pointing -axis], torus [tube diameter in pixels], otherwise []. " +
         "tilt: 0 except for inclined parts (Y-type angle valve bonnet and actuator); then rect is the part as if it stood upright around its real centre (width = diameter, height = length) and tilt is degrees, positive turns the top to the right.\n" +
         "Rules: main bodies, flanges with visible thickness, necks, yokes (a frame joined top and bottom, open in the middle, with a cylinder inside), actuator housings with their steps, covers and handwheels must all appear; connected parts touch. " +
-        "Accuracy priority: the large items (main body, flanges, bonnet, yoke, actuator housing, handwheel, main stems and rods) decide whether the model is usable. Draw them first and take every edge of their rect carefully from the drawing lines, at the right position and size. Small accessories only need to be roughly right. Keep medium detail: leave out bolts, nuts, minor holes and ribs, and also thin strips, scale or indicator plates, small brackets, levers, tubing and anything smaller than about 1/25 of the product; fill flange bores. A box-shaped housing with its end covers, lids, bands and the pieces stacked against it is ONE box, never several slabs. A rod and the boss or collar it goes into must touch with no gap, even where another part is drawn in front of them. Each small side-mounted device (positioner, regulator, gauges) is one box. Part names in Korean.\n" +
+        "Accuracy priority: the large items (main body, flanges, bonnet, yoke, actuator housing, handwheel, main stems and rods) decide whether the model is usable. Draw them first and take every edge of their rect carefully from the drawing lines, at the right position and size. Small accessories only need to be roughly right. Keep medium detail: a handwheel is one disc plus one hub, never spokes, and no inclined line is imitated with a row of small pieces. Leave out bolts, nuts, minor holes and ribs, and also thin strips, scale or indicator plates, small brackets, levers, tubing and anything smaller than about 1/25 of the product; fill flange bores. A box-shaped housing with its end covers, lids, bands and the pieces stacked against it is ONE box, never several slabs. A rod and the boss or collar it goes into must touch with no gap, even where another part is drawn in front of them. Each small side-mounted device (positioner, regulator, gauges) is one box. Part names in Korean.\n" +
         VALVE_FRAMES +
         "In note, say in Korean what you could not read or had to assume, including which dimensions you left out and why.\n" +
         (learnedText ? "Notes from the user about earlier drawings (follow them where they apply):\n" + learnedText + "\n" : "") +
@@ -3366,7 +3421,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           "tilt is 0 except for inclined parts (Y-type angle seat valve bonnet and actuator): degrees in the first front view, positive turns +Z toward +X; a tilted part is turned about its own center.\n" +
           "Coordinates in mm: X to the right in the first front view, Y depth (negative = toward the viewer of that view), Z up. The origin is where the main vertical axis meets the pipe or flange centre line, or the bottom if there is none.\n" +
           "Read the pipe axis from the views (the view that shows the bore face-on looks along the pipe). Sizes that are not written: measure them from the drawing using the scale that the written dimensions give.\n" +
-          "Rules: main bodies, flanges with visible thickness, necks, yokes (a frame joined top and bottom, open in the middle, with a cylinder inside), actuator housings with their steps, covers and handwheels (torus, hub and spokes) must all appear. " +
+          "Rules: main bodies, flanges with visible thickness, necks, yokes (a frame joined top and bottom, open in the middle, with a cylinder inside), actuator housings with their steps, covers and handwheels (one thin cylinder or torus plus one hub cylinder; never spokes) must all appear. Never imitate an inclined or curved line with a row of small boxes or cylinders: use one tilted cylinder or leave it out. " +
           "Accuracy priority: the large items (main body, flanges, bonnet, yoke, actuator housing, handwheel, main stems and rods) decide whether the model is usable. Draw them first and take every edge of their rect carefully from the drawing lines, at the right position and size. Small accessories only need to be roughly right. Connected parts touch with no gap. Keep medium detail: leave out bolts, nuts, minor holes, ribs, thin strips, indicator plates, small brackets and tubing. A housing with its covers and bands is one box, never several slabs. Each small side-mounted device (positioner, regulator, gauges) is one box. Part names in Korean.\n" +
           "Use every view: a shape that is round in one view is a cylinder, dish or torus even if another view shows a rectangle. A pneumatic diaphragm actuator is a wide flat cylinder with a joint rim (a slightly larger thin cylinder). " +
           "A rack-and-pinion or scotch-yoke actuator is a horizontal body with end caps along one axis and a shaft boss. A pipe flange is a thin wide cylinder; a tri-clamp end is a thin ferrule disc.\n" +
@@ -3452,7 +3507,8 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           if (running.signal.aborted) throw err;
           console.warn(err);
         }
-        const { data, parts, checks } = best;
+        const { data, checks } = best;
+        const parts = simplifySteps(best.parts);
         exactDimensions(parts, data.dimensions, checks, 3); // 도면 치수는 값 그대로
         clearResult();
         general = { views: `${data.equipment} · ${data.size_used} · ${data.note}`, parts, dimensions: data.dimensions, checks, missed: best.missed, table: data.table, equipment: data.equipment, sizeUsed: data.size_used };
@@ -7303,7 +7359,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 정밀 읽기
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 세부 정리
   </footer>
 </body>
 </html>
