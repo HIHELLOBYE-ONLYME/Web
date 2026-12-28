@@ -713,6 +713,59 @@
     // ---- 읽은 형상 정리: 가는 조각은 빼고, 조금 떨어져 끊긴 봉은 잇습니다. ----
     // 여덟 꼭짓점이 거의 반듯한 변형 상자인지 봅니다.
     const squareEnough = (p) => p.profile.every((q) => q.every((v, a) => Math.abs(Math.abs(v) - p.size[a] / 2) <= p.size[a] * 0.03));
+    // 같은 중심선 위에서 비어 있는 곳을 잇습니다. 부품이 여러 토막이어도, 토막이 짧아도 이어집니다.
+    // 밸브는 한 덩어리라서 가운데 세로축(스템)과 배관 축, 같은 축의 원통들 사이에는 빈 곳이 없어야 합니다.
+    function closeLines(parts, marks, span) {
+      const kept = [...parts];
+      const round = (p) => (p.type === "cylinder" || p.type === "cone") && Math.abs(p.tilt || 0) <= 0.5;
+      const close = (a, at, limit) => {
+        const others = [0, 1, 2].filter((i) => i !== a);
+        for (let guard = 0; guard < 20; guard++) {
+          const line = kept.map((p) => ({ p, e: partExtent(p) })).filter(({ e }) => others.every((i, n) => at[n] >= e[i][0] - 0.5 && at[n] <= e[i][2] + 0.5))
+            .sort((u, v) => u.e[a][0] - v.e[a][0]);
+          let below = line[0], gap = null;
+          for (const item of line.slice(1)) {
+            const size = item.e[a][0] - below.e[a][2];
+            if (size > 0.6 && size <= limit(below, item, others)) { gap = [below, item]; break; }
+            if (item.e[a][2] > below.e[a][2]) below = item;
+          }
+          if (!gap) return;
+          const [low, high] = gap, from = low.e[a][2], to = high.e[a][0];
+          const width = (item) => Math.min(...others.map((i) => item.e[i][2] - item.e[i][0]));
+          const free = (v) => !marks.some(([i, m]) => i === a && Math.abs(v - m) <= 0.6); // 치수 위치에 있는 면은 옮기지 않습니다.
+          const ends = [[low, from, to], [high, to, from]].sort((u, v) => width(u[0]) - width(v[0]));
+          const pick = ends.find(([item, face]) => item.p.type === "cylinder" && round(item.p) && "xyz".indexOf(item.p.axis) === a && free(face));
+          if (pick) {
+            const [item, face, next] = pick, other = face === item.e[a][2] ? item.e[a][0] : item.e[a][2];
+            const center = [...item.p.center], size = [...item.p.size];
+            center[a] = (other + next) / 2;
+            size[2] = Math.abs(next - other);
+            kept[kept.indexOf(item.p)] = { ...item.p, center, size };
+          } else { // 늘릴 수 있는 원통이 없으면 얇은 쪽 굵기의 연결 축을 넣습니다.
+            const thin = width(ends[0][0]), d = round(ends[0][0].p) ? thin : thin * 0.3;
+            const center = [0, 0, 0];
+            others.forEach((i, n) => (center[i] = at[n]));
+            center[a] = (from + to) / 2;
+            kept.push({ name: "연결 축", type: "cylinder", axis: "xyz"[a], center, size: [d, 0, to - from], tilt: 0, profile: [] });
+          }
+        }
+      };
+      // 가운데 세로축과 배관 축
+      close(2, [0, 0], () => span * 0.2);
+      close(0, [0, 0], () => span * 0.2);
+      // 중심선이 같은 원통·원뿔끼리
+      const done = new Set();
+      for (const p of parts.filter(round)) {
+        const a = "xyz".indexOf(p.axis), others = [0, 1, 2].filter((i) => i !== a), at = others.map((i) => p.center[i]);
+        const key = [a, ...at.map((v) => Math.round(v / 3))].join();
+        const mates = parts.filter((q) => q !== p && round(q) && q.axis === p.axis && others.every((i) => Math.abs(q.center[i] - p.center[i]) <= 2));
+        if (done.has(key) || !mates.length) continue;
+        done.add(key);
+        close(a, at, (u, v, cross) => (round(u.p) && round(v.p) ? Math.max(span * 0.08, 2.5 * Math.min(...[u, v].map((w) => Math.max(...cross.map((i) => w.e[i][2] - w.e[i][0]))))) : 0));
+      }
+      return kept;
+    }
+
     function tidyParts(parts, checks = []) {
       if (parts.length < 2) return parts;
       const boxOf = (p) => partExtent(p);
@@ -808,7 +861,7 @@
           else if (!marks.some(([i, v]) => i === a && Math.abs(best.face - v) <= 0.6) && ["box", "cylinder"].includes(best.q.type)) grow(best.q, tip, -out);
         }
       }
-      return kept;
+      return closeLines(kept, marks, span);
     }
     // 값이 모자라거나 크기가 없는 부품은 버립니다.
     function cleanParts(list) {
@@ -940,8 +993,17 @@
         const marks = new THREE.Group(), all = general.parts.map((p) => partExtent(p));
         const reach = Math.max(...[0, 1, 2].map((i) => Math.max(...all.map((e) => e[i][2])) - Math.min(...all.map((e) => e[i][0]))));
         for (const pt of catePoints(cateForm(general.parts))) {
-          const end = new THREE.Vector3(...pt.at).addScaledVector(new THREE.Vector3(...pt.way), reach * 0.07);
-          marks.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...pt.at), end]), new THREE.LineBasicMaterial({ color: 0x0a84ff, depthTest: false })));
+          // 연결점은 나가는 방향을 가리키는 화살표로 그립니다. 다른 부품에 가려도 보이게 맨 위에 그립니다.
+          const from = new THREE.Vector3(...pt.at), way = new THREE.Vector3(...pt.way), long = reach * 0.16, head = reach * 0.05;
+          const paint = new THREE.MeshBasicMaterial({ color: 0x0a84ff, depthTest: false, transparent: true, opacity: 0.99 });
+          for (const [geometry, middle] of [[new THREE.CylinderGeometry(reach * 0.006, reach * 0.006, long - head, 10), (long - head) / 2], [new THREE.ConeGeometry(reach * 0.022, head, 16), long - head / 2]]) {
+            const piece = new THREE.Mesh(geometry, paint);
+            piece.position.copy(from).addScaledVector(way, middle);
+            piece.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), way);
+            piece.renderOrder = 7;
+            marks.add(piece);
+          }
+          const end = from.clone().addScaledVector(way, long + reach * 0.035);
           const canvas = document.createElement("canvas");
           canvas.width = canvas.height = 64;
           const g = canvas.getContext("2d");
@@ -951,7 +1013,7 @@
           g.fillText(`P${pt.n}`, 32, 34);
           const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), depthTest: false }));
           tag.position.copy(end);
-          tag.scale.set(reach * 0.055, reach * 0.055, 1);
+          tag.scale.set(reach * 0.06, reach * 0.06, 1);
           tag.renderOrder = 8;
           marks.add(tag);
         }
@@ -968,8 +1030,7 @@
     // 바닥에 올려놓고 전체가 보이게 카메라를 맞춥니다.
     function frameGeneral() {
       meshGroup.updateMatrixWorld(true);
-      const box3 = new THREE.Box3();
-      meshGroup.children.filter((m) => m.isMesh).forEach((m) => box3.expandByObject(m));
+      const box3 = new THREE.Box3().setFromObject(meshGroup); // P1, P2, P3 화살표까지 보이게
       if (box3.isEmpty()) return;
       const size = box3.getSize(new THREE.Vector3()), mid = box3.getCenter(new THREE.Vector3());
       const span = Math.max(size.x, size.y, size.z);
@@ -6202,7 +6263,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 AVEVA 내보내기
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 P 화살표·축 연결
   </footer>
 </body>
 </html>
