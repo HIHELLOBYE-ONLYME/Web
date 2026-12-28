@@ -268,6 +268,7 @@
   <script type="module">
     import * as THREE from "https://esm.sh/three@0.170.0";
     import { OrbitControls } from "https://esm.sh/three@0.170.0/examples/jsm/controls/OrbitControls.js";
+    import { TransformControls } from "https://esm.sh/three@0.170.0/examples/jsm/controls/TransformControls.js";
     import { Brush, Evaluator, ADDITION, SUBTRACTION, INTERSECTION } from "https://esm.sh/three-bvh-csg@0.0.17?deps=three@0.170.0,three-mesh-bvh@0.8.3";
     import * as pdfjsLib from "https://esm.sh/pdfjs-dist@4.8.69/build/pdf.min.mjs";
 
@@ -550,6 +551,7 @@
       for (const el of Object.values(hingeInputs)) { el.value = ""; mark(el, ""); }
       overrides = {};
       general = null;
+      if (document.getElementById("edgeBox").dataset.part !== undefined) closePart();
       generalPick = -1;
       document.getElementById("generalBox").classList.add("hidden");
       scene.remove(meshGroup);
@@ -655,10 +657,10 @@
     }
 
     // ---- 도면 형상: AI 가 읽은 기본 입체를 조합합니다 (도면 좌표: X 폭, Y 깊이, Z 높이) ----
-    let general = null, generalPick = -1;
+    let general = null, generalPick = -1, dragLift = null;
     const PART_COLORS = [0x2563eb, 0x64748b, 0x7c3aed, 0x0f766e, 0xb45309, 0x475569, 0x0369a1, 0x9f1239];
     const SIZE_NAMES = {
-      box: ["가로 X", "세로 Y", "높이 Z"], cylinder: ["지름", "안지름", "길이"], cone: ["시작 지름", "끝 지름", "길이"],
+      box: ["가로 X", "세로 Y", "높이 Z"], hexa: ["가로 X", "세로 Y", "높이 Z"], cylinder: ["지름", "안지름", "길이"], cone: ["시작 지름", "끝 지름", "길이"],
       sphere: ["지름"], dish: ["지름", null, "높이"], torus: ["바깥 지름", "단면 지름", null], extrude: [null, null, "두께"], revolve: [], loft: []
     };
     // 값이 모자라거나 크기가 없는 부품은 버립니다.
@@ -668,10 +670,12 @@
       return (Array.isArray(list) ? list : []).slice(0, 200).map((part) => ({
         name: String(part?.name || "부품").slice(0, 40), type: part?.type, axis: ["x", "y", "z"].includes(part?.axis) ? part.axis : "z",
         center: triple(part?.center), size: triple(part?.size).map(Math.abs), tilt: num(part?.tilt) ? part.tilt : 0,
-        profile: (Array.isArray(part?.profile) ? part.profile : []).filter((q) => num(q?.[0]) && num(q?.[1])).map((q) => q.slice(0, 3))
-      })).filter(({ type, size: [a, b, c], profile }) =>
+        profile: (Array.isArray(part?.profile) ? part.profile : []).filter((q) => num(q?.[0]) && num(q?.[1])).map((q) => q.slice(0, 3)),
+        ...(part?.type === "hexa" ? { grid: Array.from({ length: 3 }, (_, i) => Math.min(40, Math.max(2, Math.round(part.grid?.[i]) || 2))) } : {})
+      })).filter((part) => part.type !== "hexa" || part.profile.length === part.grid[0] * part.grid[1] * part.grid[2])
+        .filter(({ type, size: [a, b, c], profile }) =>
         type === "box" ? a > 0 && b > 0 && c > 0 : type === "cylinder" ? a > 0 && c > 0 : type === "cone" ? (a > 0 || b > 0) && c > 0
-          : type === "sphere" ? a > 0 : type === "dish" ? a > 0 && c > 0 : type === "torus" ? b > 0 && b < a : type === "extrude" ? c > 0 && profile.length > 2 : type === "revolve" ? profile.length > 2 : type === "loft" ? profile.length > 1 : false);
+          : type === "sphere" ? a > 0 : type === "dish" ? a > 0 && c > 0 : type === "torus" ? b > 0 && b < a : type === "extrude" ? c > 0 && profile.length > 2 : type === "revolve" ? profile.length > 2 : type === "loft" ? profile.length > 1 : type === "hexa" ? true : false);
     }
     // AI 는 부품마다 X·Y·Z 의 시작과 끝을 답합니다 (중심·크기보다 도면에서 읽기 쉽습니다).
     function fromExtents(list) {
@@ -690,10 +694,46 @@
         return { name: part?.name, type: part?.type, axis: "xyz"[axis], center, size, profile };
       });
     }
-    function partGeometry({ type, axis, size: [a, b, c], profile }) {
+    // 격자의 겉면 칸들과 겉에 보이는 선들. 꼭짓점 번호는 x 가 가장 빨리, z 가 가장 늦게 늘어납니다.
+    const latticeAt = (grid, [i, j, k]) => i + grid[0] * (j + grid[1] * k);
+    function latticeQuads(grid) {
+      const quads = [];
+      for (let axis = 0; axis < 3; axis++) for (const side of [1, -1]) {
+        const [u, v] = [0, 1, 2].filter((i) => i !== axis);
+        for (let n = 0; n + 1 < grid[u]; n++) for (let m = 0; m + 1 < grid[v]; m++) {
+          const corner = (du, dv) => { const at = [0, 0, 0]; at[axis] = side > 0 ? grid[axis] - 1 : 0; at[u] = n + du; at[v] = m + dv; return latticeAt(grid, at); };
+          quads.push({ axis, side, corners: [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)] });
+        }
+      }
+      return quads;
+    }
+    function latticeLines(grid) {
+      const lines = [];
+      for (let axis = 0; axis < 3; axis++) {
+        const [u, v] = [0, 1, 2].filter((i) => i !== axis);
+        for (let n = 0; n < grid[u]; n++) for (let m = 0; m < grid[v]; m++) {
+          if (n > 0 && n < grid[u] - 1 && m > 0 && m < grid[v] - 1) continue; // 속에 묻힌 선
+          const at = [0, 0, 0];
+          at[u] = n;
+          at[v] = m;
+          lines.push({ axis, layer: at, corners: Array.from({ length: grid[axis] }, (_, i) => { at[axis] = i; return latticeAt(grid, at); }) });
+          at[axis] = 0;
+        }
+      }
+      return lines;
+    }
+    function partGeometry({ type, axis, size: [a, b, c], profile, grid = [2, 2, 2] }) {
       const along = (geo) => (axis === "z" ? geo.rotateX(Math.PI / 2) : axis === "x" ? geo.rotateZ(-Math.PI / 2) : geo);
       const lathe = (points) => new THREE.LatheGeometry([...points, points[0]].map(([r, h]) => new THREE.Vector2(Math.max(0, r), h)), sides);
       if (type === "box") return new THREE.BoxGeometry(a, b, c);
+      if (type === "hexa") { // 격자 꼭짓점으로 만든 변형 상자 (선을 넣지 않았으면 꼭짓점 8개)
+        const quads = latticeQuads(grid);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.Float32BufferAttribute(quads.flatMap(({ corners: [p, q, r, t] }) => [p, q, r, p, r, t].flatMap((i) => profile[i])), 3));
+        geo.computeVertexNormals();
+        geo.userData.quads = quads;
+        return geo;
+      }
       if (type === "sphere") return new THREE.SphereGeometry(a / 2, sides, Math.max(6, sides / 2));
       if (type === "torus") {
         const geo = new THREE.TorusGeometry((a - b) / 2, b / 2, 8, Math.max(12, sides));
@@ -740,13 +780,18 @@
         mesh.position.set(...part.center);
         mesh.rotation.y = ((part.tilt || 0) * Math.PI) / 180; // 정면도에서 기울어진 정도: +Z 가 +X 쪽으로
         if (wireframe) edgesOnly(mesh);
-        else mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 25), new THREE.LineBasicMaterial({ color: 0x0b1220 })));
+        else {
+          // 넣은 선은 평평해도 보여야 하므로 격자선을 그대로 그립니다.
+          const outline = part.type !== "hexa" ? new THREE.EdgesGeometry(mesh.geometry, 25) : new THREE.BufferGeometry().setFromPoints(
+            latticeLines(part.grid || [2, 2, 2]).flatMap((line) => line.corners.slice(1).flatMap((c, i) => [line.corners[i], c].map((n) => new THREE.Vector3(...part.profile[n])))));
+          mesh.add(new THREE.LineSegments(outline, new THREE.LineBasicMaterial({ color: 0x0b1220 })));
+        }
         group.add(mesh);
       });
       group.rotation.x = -Math.PI / 2; // 도면의 위(Z)가 화면의 위가 되게
       group.updateMatrixWorld(true);
       const low = new THREE.Box3().setFromObject(group).min.y;
-      if (Number.isFinite(low)) group.position.y = -low; // 바닥에 올려놓습니다.
+      if (Number.isFinite(low)) group.position.y = dragLift ?? -low; // 바닥에 올려놓습니다.
       return group;
     }
     // 바닥에 올려놓고 전체가 보이게 카메라를 맞춥니다.
@@ -776,6 +821,7 @@
         const k = Number(total.value) / height();
         if (!(k > 0) || !Number.isFinite(k)) return;
         const scale = (v) => v * k;
+        remember();
         for (const part of general.parts) {
           part.center = part.center.map(scale);
           part.size = part.size.map(scale);
@@ -803,14 +849,14 @@
           input.value = Math.round(values[k] * 100) / 100;
           input.className = "w-full rounded border border-black/15 px-1 py-0.5 font-mono text-[11px] text-[#1d1d1f]";
           input.addEventListener("focus", () => { if (generalPick !== i) { generalPick = i; rebuildGeneral(); } });
-          input.addEventListener("change", () => { if (input.value !== "") { values[k] = Number(input.value); rebuildGeneral(); } });
+          input.addEventListener("change", () => { if (input.value !== "") { remember(); values[k] = Number(input.value); rebuildGeneral(); fillPartBox(); if (sub) placeSub(); } });
           label.append(name, input);
           grid.append(label);
         }
         row.append(title, grid);
         return row;
       }));
-      document.getElementById("generalNote").textContent = `· 부품 ${general?.parts.length || 0}개 (초안, 도면과 대조하세요)`;
+      document.getElementById("generalNote").textContent = `· 부품 ${general?.parts.length || 0}개 (초안, 도면과 대조하세요. 3D에서 부품을 클릭하면 고칠 수 있습니다)`;
     }
     function rebuildGeneral() {
       if (shapeSel.value === "general" && built) buildMesh();
@@ -1235,6 +1281,7 @@
         const center = [X((bx0 + bx1) / 2), (y0 + y1) / 2, Z((by0 + by1) / 2)];
       parts.push({ name: `부속 기기 ${n + 1}`, type: "box", axis: "z", center, size: [(bx1 - bx0) * unit, y1 - y0, (by1 - by0) * unit], profile: [] });
       });
+      parts.origin = { cx, cy, bottom }; // 도면 px 위치를 되찾을 때 씁니다.
       return parts;
     }
 
@@ -1455,6 +1502,489 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       return Object.assign([box(front), box(side), all], { dims: erase, stroke });
     }
     // 도면의 일부(preview 픽셀 좌표)를 긴 변 2400px 로 다시 그립니다. PDF 는 원본에서 그려서 선이 선명합니다.
+    // ---- PDF 도면의 선 정보로 치수선·치수보조선·중심선을 가려내고 형상선만 다시 그립니다. ----
+    async function pdfShapes(page, viewport) {
+      const list = await page.getOperatorList(), O = pdfjsLib.OPS, shapes = [];
+      const times = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
+      const light = (args) => {
+        const [r, g, b] = typeof args[0] === "string" ? [1, 3, 5].map((i) => parseInt(args[0].slice(i, i + 2), 16)) : args;
+        return r * 0.3 + g * 0.59 + b * 0.11 > 195;
+      };
+      let state = { m: viewport.transform, width: 1, dash: false, fillLight: false, lineLight: false }, subpaths = [];
+      const stack = [];
+      for (let i = 0; i < list.fnArray.length; i++) {
+        const fn = list.fnArray[i], args = list.argsArray[i];
+        if (fn === O.save) stack.push({ ...state });
+        else if (fn === O.restore) state = stack.pop() || state;
+        else if (fn === O.transform) state.m = times(state.m, args);
+        else if (fn === O.paintFormXObjectBegin) { stack.push({ ...state }); if (args[0]) state.m = times(state.m, args[0]); }
+        else if (fn === O.paintFormXObjectEnd) state = stack.pop() || state;
+        else if (fn === O.setLineWidth) state.width = args[0];
+        else if (fn === O.setDash) state.dash = args[0].length > 0;
+        else if (fn === O.setFillRGBColor) state.fillLight = light(args);
+        else if (fn === O.setStrokeRGBColor) state.lineLight = light(args);
+        else if (fn === O.constructPath) {
+          const [ops, v] = args, m = state.m;
+          const at = (x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+          let k = 0, path = null, last = [0, 0];
+          const start = (p) => subpaths.push((path = { points: [p], closed: false, curved: false }));
+          for (const op of ops) {
+            if (op === O.moveTo) { last = at(v[k], v[k + 1]); start(last); k += 2; }
+            else if (op === O.lineTo) { last = at(v[k], v[k + 1]); if (path) path.points.push(last); k += 2; }
+            else if (op === O.curveTo || op === O.curveTo2 || op === O.curveTo3) {
+              const n = op === O.curveTo ? 6 : 4, c = v.slice(k, k + n);
+              k += n;
+              const end = at(c[n - 2], c[n - 1]);
+              const a = op === O.curveTo2 ? last : at(c[0], c[1]), b = op === O.curveTo3 ? end : op === O.curveTo ? at(c[2], c[3]) : at(c[0], c[1]);
+              for (let t = 1; t <= 6; t++) {
+                const s = t / 6, q = 1 - s;
+                path?.points.push([0, 1].map((j) => q * q * q * last[j] + 3 * q * q * s * a[j] + 3 * q * s * s * b[j] + s * s * s * end[j]));
+              }
+              if (path) path.curved = true;
+              last = end;
+            } else if (op === O.closePath) { if (path) { path.closed = true; path.points.push(path.points[0]); last = path.points[0]; } }
+            else if (op === O.rectangle) {
+              const [x, y, w, h] = v.slice(k, k + 4);
+              k += 4;
+              start(at(x, y));
+              path.points.push(at(x + w, y), at(x + w, y + h), at(x, y + h), at(x, y));
+              path.closed = true;
+            }
+          }
+        } else {
+          const stroke = [O.stroke, O.closeStroke, O.fillStroke, O.eoFillStroke, O.closeFillStroke, O.closeEOFillStroke].includes(fn);
+          const fill = [O.fill, O.eoFill, O.fillStroke, O.eoFillStroke, O.closeFillStroke, O.closeEOFillStroke].includes(fn);
+          if (stroke || fill || fn === O.endPath) {
+            const unit = Math.sqrt(Math.abs(state.m[0] * state.m[3] - state.m[1] * state.m[2]));
+            if (stroke || fill) for (const path of subpaths) shapes.push({ ...path, stroke, fill, width: state.width * unit, dash: state.dash, fillLight: state.fillLight, lineLight: state.lineLight });
+            subpaths = [];
+          }
+        }
+      }
+      return shapes;
+    }
+    // 화살촉: 길쭉한 작은 삼각형. 끝점(tip)과 방향(dir)을 돌려줍니다.
+    function arrowOf(shape, limit) {
+      if (shape.curved) return null;
+      const points = [];
+      for (const p of shape.points) if (!points.some((q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.3)) points.push(p);
+      if (points.length !== 3 || !(shape.fill || shape.points.length >= 4)) return null;
+      const sides = [0, 1, 2].map((i) => Math.hypot(points[(i + 1) % 3][0] - points[(i + 2) % 3][0], points[(i + 1) % 3][1] - points[(i + 2) % 3][1]));
+      const tip = sides.indexOf(Math.min(...sides)), [b1, b2] = [1, 2].map((i) => points[(tip + i) % 3]);
+      const base = [(b1[0] + b2[0]) / 2, (b1[1] + b2[1]) / 2], length = Math.hypot(points[tip][0] - base[0], points[tip][1] - base[1]);
+      if (length > limit || length < 3 || sides[tip] > length * 0.7) return null;
+      return { tip: points[tip], dir: [(points[tip][0] - base[0]) / length, (points[tip][1] - base[1]) / length], length };
+    }
+    // 어떤 PDF 는 선을 아주 가는 채운 사각형으로 그립니다. 가운데 선 하나로 바꿉니다.
+    function thinBar(shape) {
+      if (!shape.fill || shape.fillLight) return null;
+      // 가장 먼 두 점을 축으로 보고, 축에서 벗어난 폭이 아주 작으면 선입니다.
+      const far = (from) => shape.points.reduce((best, p) => (Math.hypot(p[0] - from[0], p[1] - from[1]) > Math.hypot(best[0] - from[0], best[1] - from[1]) ? p : best), from);
+      const a = far(shape.points[0]), b = far(a), length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (length < 4) return null;
+      const dir = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+      const sides = shape.points.map((p) => (p[0] - a[0]) * dir[1] - (p[1] - a[1]) * dir[0]);
+      const low = Math.min(...sides), high = Math.max(...sides), thick = high - low;
+      if (thick > 3.5 || length < thick * 4) return null;
+      const move = (p) => [p[0] + ((low + high) / 2) * dir[1], p[1] - ((low + high) / 2) * dir[0]];
+      return { a: move(a), b: move(b), length, dir, shape: { width: thick, lineLight: false }, drop: "" };
+    }
+    // 치수 글자(A, H1 …)도 형상이 아닙니다: 치수선 곁의 작은 덩어리를 지웁니다.
+    function dropLabels({ segments, rest }, size) {
+      const items = [...rest.filter((s) => !(s.fill && s.fillLight)).map((s) => ({ points: s.points, of: s })), ...segments.filter((s) => !s.drop).map((s) => ({ points: [s.a, s.b], of: s }))];
+      for (const item of items) {
+        const xs = item.points.map((p) => p[0]), ys = item.points.map((p) => p[1]);
+        item.box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      }
+      // 테두리와 표 선처럼 아주 긴 것은 빼야 모든 것이 하나로 이어지지 않습니다.
+      for (let i = items.length - 1; i >= 0; i--) if (Math.max(items[i].box[2] - items[i].box[0], items[i].box[3] - items[i].box[1]) > size * 0.2) items.splice(i, 1);
+      items.sort((a, b) => a.box[0] - b.box[0]);
+      const up = items.map((_, i) => i);
+      const root = (i) => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+      items.forEach((a, i) => {
+        for (let j = i + 1; j < items.length && items[j].box[0] <= a.box[2] + 2.5; j++)
+          if (items[j].box[1] <= a.box[3] + 2.5 && items[j].box[3] >= a.box[1] - 2.5) up[root(j)] = root(i);
+      });
+      const groups = new Map();
+      items.forEach((item, i) => {
+        const k = root(i), g = groups.get(k) || { box: [...item.box], items: [] };
+        g.box = [Math.min(g.box[0], item.box[0]), Math.min(g.box[1], item.box[1]), Math.max(g.box[2], item.box[2]), Math.max(g.box[3], item.box[3])];
+        g.items.push(item);
+        groups.set(k, g);
+      });
+      const lines = segments.filter((s) => s.drop === "dimension"), gap = size * 0.012;
+      const gone = new Set();
+      for (const { box, items: members } of groups.values()) {
+        if (Math.max(box[2] - box[0], box[3] - box[1]) > size * 0.04) continue;
+        const cx = (box[0] + box[2]) / 2, cy = (box[1] + box[3]) / 2, half = Math.max(box[2] - box[0], box[3] - box[1]) / 2;
+        const beside = lines.some((s) => {
+          const t = Math.max(0, Math.min(s.length, (cx - s.a[0]) * s.dir[0] + (cy - s.a[1]) * s.dir[1]));
+          return Math.hypot(cx - s.a[0] - t * s.dir[0], cy - s.a[1] - t * s.dir[1]) < half + gap;
+        });
+        if (beside) members.forEach((m) => gone.add(m.of));
+      }
+      const labels = [...groups.values()].filter((g) => g.items.every((m) => gone.has(m.of))).map((g) => ({ box: g.box, strokes: g.items.map((m) => m.points) }));
+      return { segments: segments.filter((s) => !gone.has(s)), rest: rest.filter((s) => !gone.has(s)), labels };
+    }
+    // 형상선(kept)과 치수·중심선(dropped)으로 나눕니다. size = 도면 영역의 긴 변.
+    function splitLines(shapes, size) {
+      const arrows = [], segments = [], rest = [];
+      for (const shape of shapes) {
+        const arrow = arrowOf(shape, size * 0.03);
+        if (arrow) { arrows.push({ ...arrow, shape }); continue; }
+        const bar = thinBar(shape);
+        if (bar) { segments.push(bar); continue; }
+        if (!shape.stroke || shape.fill || shape.curved) { rest.push(shape); continue; }
+        for (let i = 0; i + 1 < shape.points.length; i++) {
+          const a = shape.points[i], b = shape.points[i + 1], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (length > 0.05) segments.push({ a, b, length, dir: [(b[0] - a[0]) / length, (b[1] - a[1]) / length], shape, drop: shape.dash ? "center" : "" });
+        }
+      }
+      const off = (p, q, dir) => Math.abs((p[0] - q[0]) * dir[1] - (p[1] - q[1]) * dir[0]); // 직선에서 떨어진 거리
+      const along = (p, q, dir) => (p[0] - q[0]) * dir[0] + (p[1] - q[1]) * dir[1];
+      const parallel = (u, v) => Math.abs(u[0] * v[1] - u[1] * v[0]) < 0.035, square = (u, v) => Math.abs(u[0] * v[0] + u[1] * v[1]) < 0.035;
+      // 같은 직선 위에서 이어지는 선(글자 자리에서 끊긴 것 포함)을 함께 지웁니다.
+      const grow = (first, kind, gap) => {
+        const queue = [first];
+        first.drop = kind;
+        while (queue.length) {
+          const s = queue.pop();
+          for (const t of segments) {
+            if (t.drop || !parallel(s.dir, t.dir) || off(t.a, s.a, s.dir) > 1) continue;
+            const ends = [along(t.a, s.a, s.dir), along(t.b, s.a, s.dir)];
+            if (Math.min(...ends) > s.length + gap || Math.max(...ends) < -gap) continue;
+            t.drop = kind;
+            queue.push(t);
+          }
+        }
+      };
+      for (const arrow of arrows) {
+        const near = arrow.length * 1.6;
+        for (const s of segments) {
+          if (s.drop) continue;
+          const ends = [s.a, s.b].map((p) => Math.hypot(p[0] - arrow.tip[0], p[1] - arrow.tip[1]));
+          if (parallel(s.dir, arrow.dir) && off(arrow.tip, s.a, s.dir) < 1.5 && Math.min(...ends) < near) grow(s, "dimension", 2);
+          else if (square(s.dir, arrow.dir) && off(arrow.tip, s.a, s.dir) < 1.5) {
+            // 치수보조선: 화살표 끝을 지나 조금만 더 나가고, 반대쪽으로 길게 뻗습니다.
+            const t = along(arrow.tip, s.a, s.dir);
+            if (t > -2 && t < s.length + 2 && Math.min(t, s.length - t) < arrow.length * 1.8) grow(s, "extension", 2);
+          }
+        }
+      }
+      // 일점쇄선: 한 직선 위에 '긴 선, 틈, 짧은 선, 틈, 긴 선' 이 되풀이됩니다.
+      const groups = new Map();
+      for (const s of segments) {
+        if (s.drop) continue;
+        const flat = Math.abs(s.dir[1]) < 0.01, upright = Math.abs(s.dir[0]) < 0.01;
+        if (!flat && !upright) continue;
+        const key = (flat ? "h" : "v") + Math.round(flat ? s.a[1] : s.a[0]);
+        if (!groups.has(key)) groups.set(key, []);
+        const i = flat ? 0 : 1;
+        groups.get(key).push({ s, from: Math.min(s.a[i], s.b[i]), to: Math.max(s.a[i], s.b[i]) });
+      }
+      for (const line of groups.values()) {
+        line.sort((p, q) => p.from - q.from);
+        const gapped = (p, q) => q.from - p.to > 1 && q.from - p.to < size * 0.015;
+        for (let i = 1; i + 1 < line.length; i++) {
+          const [p, m, q] = [line[i - 1], line[i], line[i + 1]], short = m.to - m.from;
+          if (gapped(p, m) && gapped(m, q) && short < size * 0.02 && Math.max(p.to - p.from, q.to - q.from) > short * 2.5) for (const x of [p, m, q]) x.s.drop = "center";
+        }
+      }
+      return { arrows, ...dropLabels({ segments, rest }, size) };
+    }
+    // 영역을 선 정보에서 다시 그립니다. marked 를 주면 지운 선을 빨갛게 함께 그립니다 (확인용).
+    function paintLines(g, { arrows, segments, rest }, marked) {
+      g.lineJoin = g.lineCap = "round";
+      const trace = (points) => { g.beginPath(); points.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); };
+      for (const shape of rest) {
+        trace(shape.points);
+        if (shape.fill) { g.fillStyle = shape.fillLight ? "#fff" : "#000"; g.fill("evenodd"); }
+        if (shape.stroke) {
+          g.strokeStyle = shape.lineLight ? "#fff" : shape.dash ? (marked ? "#f00" : "#fff") : "#000";
+          g.lineWidth = Math.max(1.6, shape.width);
+          g.stroke();
+        }
+      }
+      for (const s of segments) {
+        if (s.shape.lineLight || (s.drop && !marked)) continue;
+        g.strokeStyle = s.drop ? "#f00" : "#000";
+        g.lineWidth = Math.max(1.6, s.shape.width);
+        trace([s.a, s.b]);
+        g.stroke();
+      }
+      if (marked) for (const arrow of arrows) { trace(arrow.shape.points); g.fillStyle = "#f00"; g.fill(); }
+    }
+    // ---- 치수선에 표의 값을 연결해 위치를 고정합니다. ----
+    // 마주 보는 화살촉 한 쌍이 치수 하나입니다.
+    function dimensionSpans({ arrows }) {
+      const spans = [];
+      for (const a of arrows) {
+        const flat = Math.abs(a.dir[1]) < 0.05, upright = Math.abs(a.dir[0]) < 0.05, i = flat ? 0 : 1;
+        if (!flat && !upright) continue;
+        let best = null;
+        for (const b of arrows) {
+          const apart = b.tip[i] - a.tip[i];
+          if (a.dir[i] > -0.9 || b.dir[i] < 0.9 || Math.abs(b.tip[1 - i] - a.tip[1 - i]) > 2.5 || apart < 12) continue;
+          if (!best || apart < best.to - best.from) best = { axis: flat ? "x" : "z", from: a.tip[i], to: b.tip[i], at: a.tip[1 - i] };
+        }
+        if (best) spans.push(best);
+      }
+      return spans;
+    }
+    // CAD 글자는 선으로 그려져 있어, 글꼴 모양과 견주어 읽습니다. 후보는 표에 있는 기호뿐입니다.
+    function glyphDots(strokes, turn) {
+      const points = [];
+      for (const line of strokes) for (let i = 0; i + 1 < line.length; i++) {
+        const [a, b] = [line[i], line[i + 1]], n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) * 2) + 1;
+        for (let k = 0; k <= n; k++) {
+          const x = a[0] + ((b[0] - a[0]) * k) / n, y = a[1] + ((b[1] - a[1]) * k) / n;
+          points.push(turn ? [-y, x] : [x, y]); // 세로 치수의 글자는 아래에서 위로 읽습니다.
+        }
+      }
+      return points;
+    }
+    function fitDots(points) {
+      const xs = points.map((p) => p[0]), ys = points.map((p) => p[1]);
+      const x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(...xs) - x0, h = Math.max(...ys) - y0 || 1;
+      return { ratio: w / h, dots: points.map(([x, y]) => [(x - x0) / Math.max(w, h * 0.25), (y - y0) / h]) };
+    }
+    const letterShapes = new Map();
+    function letterShape(text) {
+      if (letterShapes.has(text)) return letterShapes.get(text);
+      const c = document.createElement("canvas");
+      c.width = 60 * text.length + 40;
+      c.height = 100;
+      const g = c.getContext("2d", { willReadFrequently: true });
+      g.font = "64px 'Arial Narrow', Arial, sans-serif";
+      g.lineWidth = 1;
+      g.strokeText(text, 20, 76);
+      const d = g.getImageData(0, 0, c.width, c.height).data, points = [];
+      for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) if (d[(y * c.width + x) * 4 + 3] > 120) points.push([x, y]);
+      const shape = fitDots(points);
+      letterShapes.set(text, shape);
+      return shape;
+    }
+    function likeness(a, b) { // 작을수록 닮음
+      const thin = (dots) => dots.filter((_, i) => i % Math.ceil(dots.length / 160) === 0);
+      const p = thin(a.dots), q = thin(b.dots);
+      const far = (from, to) => from.reduce((sum, [x, y]) => sum + Math.sqrt(Math.min(...to.map(([u, v]) => (x - u) ** 2 + (y - v) ** 2))), 0) / from.length;
+      return far(p, q) + far(q, p) + Math.abs(Math.log((a.ratio + 0.2) / (b.ratio + 0.2))) * 0.12;
+    }
+    // 치수선 가운데 곁의 글자 덩어리를 모아 기호로 읽습니다.
+    function spanLetter(span, labels, words, names, size) {
+      const flat = span.axis === "x", mid = (span.from + span.to) / 2;
+      const near = (x, y) => {
+        const u = flat ? x - mid : y - mid, v = flat ? span.at - y : span.at - x; // 선 방향, 선에서 글자까지(위·왼쪽이 +)
+        return Math.abs(u) < size * 0.03 && v > -size * 0.004 && v < size * 0.03;
+      };
+      const word = words.find((w) => names.includes(w.text) && near(w.x, w.y));
+      if (word) return { name: word.text, score: 0 };
+      const group = labels.filter((l) => near((l.box[0] + l.box[2]) / 2, (l.box[1] + l.box[3]) / 2));
+      if (!group.length) return null;
+      const dots = glyphDots(group.flatMap((l) => l.strokes), !flat);
+      if (dots.length < 4) return null;
+      const seen = fitDots(dots);
+      // 지름 기호나 APPROX. 가 붙은 표기도 같은 치수입니다.
+      const ranked = [...new Set([...names, "A", "B", "C", "D", "E", "H", "L", "M", "T"])].flatMap((name) => ["", "Ø", "APPROX. "].map((pre) => ({ name, score: likeness(seen, letterShape(pre + name)) })))
+        .sort((p, q) => p.score - q.score);
+      // 글자가 작아 비슷한 모양이 앞설 수 있으므로, 표에 있는 기호가 1등과 거의 같으면 그것으로 봅니다.
+      // H 로 시작하는 기호는 높이라서 세로 치수에만 붙입니다.
+      const pick = ranked.find((r) => names.includes(r.name) && (!flat || r.name[0] !== "H"));
+      return pick && pick.score < 0.3 && pick.score < ranked[0].score + 0.035 ? pick : null;
+    }
+    // PDF 표에서 기호별 값을 읽습니다 (고른 사이즈, 없으면 첫 줄). 합쳐진 칸은 그 줄에 가장 가까운 값입니다.
+    function tableValues(words, hint, below) {
+      const symbol = /^(?:[ABCDEHILMT][A-Z0-9]?|[ØΦ][A-Z])$/;
+      let heads = [];
+      for (const w of words) {
+        // "N-ØH"(볼트 구멍)는 길이 치수가 아닙니다.
+        if (words.some((n) => /^\d*N-/.test(n.text) && Math.abs(n.y - w.y) < 8 && w.x - n.x >= 0 && w.x - n.x < 60)) continue;
+        // "H", "ØC", "H (Approx.)", "FACE TO FACE : L", "DIMENSION ( L )". "mm(A)" 같은 단위 표시는 기호가 아닙니다.
+        const named = !/mm|inch/i.test(w.text) && (w.text.match(/^([ABCDHL][A-Z0-9]?)\s*\(/) || w.text.match(/(?:\(\s*|:\s*)([ABCDHL][A-Z0-9]?)\s*\)?$/));
+        if (named) heads.push({ name: named[1], x: w.x, y: w.y, wide: true });
+        else if (symbol.test(w.text)) heads.push({ name: w.text.replace(/^[ØΦ]/, ""), x: w.x, y: w.y });
+      }
+      // 표가 여럿이면 맨 위 표의 머리글만 씁니다.
+      heads.sort((a, b) => a.y - b.y);
+      const blocks = [];
+      for (const h of heads) {
+        const block = blocks[blocks.length - 1];
+        if (block && h.y - block[block.length - 1].y < 90) block.push(h); else blocks.push([h]);
+      }
+      // 머리글이 한 줄에 둘 이상인 곳만 표입니다. 도면 아래의 표를 먼저, 없으면 옆이나 위의 표를 씁니다.
+      // 도면에 적힌 기호가 섞이지 않게, 같은 줄에 셋 이상(없으면 둘) 나란한 것만 머리글로 봅니다.
+      const rows = (block, least) => block.filter((h) => block.filter((g) => Math.abs(g.y - h.y) < 22).length >= least);
+      let table = null;
+      for (const least of [3, 2]) {
+        // 머리글 아래에 숫자 열이 둘 이상 있어야 표입니다 (도면에 적힌 기호는 제외).
+        const under = (h) => words.some((n) => Math.abs(n.x - h.x) < 45 && n.y > h.y + 10 && n.y < h.y + 160 && /^\d+(\.\d+)?$/.test(n.text));
+        // 표의 머리글 줄 곁에는 Size 나 Model 이 적혀 있습니다.
+        const titled = (h) => words.some((n) => /size|model|^mm$|^inch/i.test(n.text) && Math.abs(n.y - h.y) < 36);
+        const found = blocks.filter((b) => rows(b, least).filter((h) => under(h) && titled(h)).length >= 2);
+        table = found.find((b) => rows(b, least).filter(titled)[0].y > below) || found[0];
+        if (table) { const line = rows(table, least).filter(titled); heads = table.filter((h) => line.some((g) => Math.abs(g.y - h.y) < 40)); break; }
+      }
+      if (!table) return null;
+      const next = (blocks[blocks.indexOf(table) + 1] || [{ y: Infinity }])[0].y;
+      const bottom = Math.max(...heads.map((h) => h.y));
+      words = words.filter((w) => w.y < next - 8);
+      const numbers = words.filter((w) => w.y > bottom + 6 && /^\(?\s*\d+(\.\d+)?\s*\)?$/.test(w.text)).map((w) => ({ ...w, value: Number(w.text.replace(/[()\s]/g, "")) }));
+      if (!numbers.length) return null;
+      // 사이즈 줄: 왼쪽 끝 열
+      const left = Math.min(...numbers.map((n) => n.x));
+      const sizes = words.filter((w) => w.y > bottom + 6 && w.x < left + 25 && /\d/.test(w.text)).sort((a, b) => a.y - b.y);
+      const plain = (v) => v.replace(/["”″\sAa]/g, "");
+      const row = (hint && sizes.find((w) => plain(w.text) === plain(hint))) || sizes[0];
+      if (!row) return null;
+      const pitch = sizes.length > 1 ? (sizes.at(-1).y - sizes[0].y) / (sizes.length - 1) : 30;
+      // 왼쪽 끝의 사이즈 열은 치수 값이 아닙니다.
+      const cells = numbers.filter((n) => n.x > Math.min(...heads.map((h) => h.x - (h.wide ? 90 : 45))));
+      const values = {};
+      for (const head of heads.sort((a, b) => a.x - b.x)) {
+        if (head.name in values) continue;
+        // 여러 칸을 묶은 머리글은 그 아래 첫 번째(왼쪽) 열을 씁니다 (예: JIS 10K).
+        const column = cells.filter((n) => Math.abs(n.x - head.x) < (head.wide ? 80 : 45) && Math.abs(n.y - row.y) < pitch * 2.6)
+          .sort((a, b) => Math.abs(a.x - head.x) - Math.abs(b.x - head.x));
+        if (head.wide && column.length) { const leftmost = Math.min(...column.map((n) => n.x)); column.sort((a, b) => Math.abs(a.x - leftmost) - Math.abs(b.x - leftmost)); }
+        if (!column.length) continue;
+        values[head.name] = column.filter((n) => Math.abs(n.x - column[0].x) < 14).sort((a, b) => Math.abs(a.y - row.y) - Math.abs(b.y - row.y))[0].value;
+      }
+      return { values, size: row.text, asked: !!hint && plain(row.text) === plain(hint) };
+    }
+    // 도면 px 를 mm 로: 값을 아는 치수선의 양 끝은 정확히, 그 사이는 비례로 옮깁니다.
+    function axisMap(spans, scale, origin) {
+      const nodes = [];
+      const node = (px) => nodes.find((n) => Math.abs(n.px - px) < 4) || nodes[nodes.push({ px, mm: null }) - 1];
+      const links = spans.map((s) => ({ a: node(s.from), b: node(s.to), value: s.value }));
+      const spread = () => {
+        for (let again = true; again;) {
+          again = false;
+          for (const { a, b, value } of links) {
+            if (a.mm !== null && b.mm === null) { b.mm = a.mm + value; again = true; }
+            else if (b.mm !== null && a.mm === null) { a.mm = b.mm - value; again = true; }
+          }
+        }
+      };
+      // 중심에 대칭인 치수(지름, 면간)는 양쪽에 반씩 둡니다.
+      for (const { a, b, value } of links) if (Math.abs((a.px + b.px) / 2 - origin) < 6 && a.mm === null && b.mm === null) { a.mm = -value / 2; b.mm = value / 2; }
+      spread();
+      const first = nodes.find((n) => Math.abs(n.px - origin) < 4);
+      if (first) { first.mm = 0; spread(); }
+      for (const n of nodes) if (n.mm === null) { n.mm = (n.px - origin) * scale; spread(); }
+      nodes.sort((p, q) => p.px - q.px);
+      return (px) => {
+        if (!nodes.length) return (px - origin) * scale;
+        if (px <= nodes[0].px) return nodes[0].mm + (px - nodes[0].px) * scale;
+        for (let i = 1; i < nodes.length; i++) if (px <= nodes[i].px) {
+          const p = nodes[i - 1], q = nodes[i];
+          return p.mm + ((px - p.px) / (q.px - p.px)) * (q.mm - p.mm);
+        }
+        return nodes.at(-1).mm + (px - nodes.at(-1).px) * scale;
+      };
+    }
+    // 선 따기로 만든 부품(픽셀 단위)을 도면 치수에 맞춰 mm 로 옮깁니다. 치수를 못 읽으면 null.
+    async function anchorParts(region, around, boxes, parts, origin) {
+      // 바깥쪽 치수선은 뷰를 자른 영역 밖에 있으므로 넓은 영역에서 읽고, 자른 그림의 px 로 옮깁니다.
+      const shaped = await shapeSheet(around);
+      if (!shaped || !pdfDoc) return null;
+      const page = await pdfDoc.getPage(Number(pageSelect.value) || 1);
+      const base = page.getViewport({ scale: 1 }), view = page.getViewport({ scale: 2400 / Math.max(base.width, base.height) });
+      const words = (await page.getTextContent()).items.filter((t) => t.str.trim()).map((t) => {
+        const [x, y] = view.convertToViewportPoint(t.transform[4] + t.width / 2, t.transform[5] + t.height / 3);
+        return { x, y, text: t.str.trim() };
+      });
+      // 표는 도면이 있는 쪽의 도면 아래에서 찾습니다.
+      const two = view.width > view.height * 1.2, right = (region[0] + region[2]) / 2 > view.width / 2;
+      const half = two ? (right ? [view.width / 2, view.width] : [0, view.width / 2]) : [0, view.width];
+      const table = tableValues(words.filter((w) => w.x >= half[0] && w.x < half[1]), document.getElementById("sizeHint").value.trim(), region[3] - 4);
+            if (!table) return null;
+      const zoom = 2400 / Math.max(region[2] - region[0], region[3] - region[1]), k = zoom / shaped.zoom;
+      const dx = (around[0] - region[0]) * zoom, dy = (around[1] - region[1]) * zoom, move = ([x, y]) => [x * k + dx, y * k + dy];
+      const lines = {
+        arrows: shaped.lines.arrows.map((a) => ({ ...a, tip: move(a.tip) })),
+        labels: shaped.lines.labels.map((l) => ({ box: [...move(l.box.slice(0, 2)), ...move(l.box.slice(2))], strokes: l.strokes.map((line) => line.map(move)) }))
+      };
+      const toSheet = (w) => ({ ...w, x: (w.x - region[0]) * zoom, y: (w.y - region[1]) * zoom });
+      const names = Object.keys(table.values), local = words.map(toSheet);
+      const spans = dimensionSpans(lines).map((span) => {
+        const found = spanLetter(span, lines.labels, local, names, 2400);
+        return found && { ...span, name: found.name, score: found.score, value: table.values[found.name] };
+      }).filter(Boolean);
+      if (!spans.length) return null;
+      const [front, side] = boxes, inView = (box, s) => s.to > box[0] - 30 && s.from < box[2] + 30;
+      // 1px 가 몇 mm 인지: 읽은 치수들의 중앙값. 크게 벗어나면 기호를 잘못 읽은 것이라 버립니다.
+      const ratios = spans.map((s) => s.value / (s.to - s.from)).sort((p, q) => p - q), scale = ratios[ratios.length >> 1];
+      // 같은 기호의 길이가 서로 다르면 다른 형식의 도면이 함께 있는 것이라 그 기호는 쓰지 않습니다.
+      const lengths = (name) => spans.filter((s) => s.name === name).map((s) => s.to - s.from);
+      const good = spans.filter((s) => Math.max(...lengths(s.name)) < Math.min(...lengths(s.name)) * 1.15 && s.value >= 10 && Math.abs(s.value / (s.to - s.from) / scale - 1) < 0.45);
+      // 서로 다른 치수가 둘 이상 맞을 때만 씁니다. 틀린 값을 넣는 것보다 안 넣는 것이 낫습니다.
+      if (new Set(good.map((s) => s.value)).size < 2) return null;
+      // 세로는 화면 아래가 + 이므로 뒤집어 씁니다. 위아래 치수가 만나는 곳(배관 중심)이 0 입니다.
+      const tall = good.filter((s) => s.axis === "z").map((s) => ({ ...s, from: -s.to, to: -s.from }));
+      // 배관 중심의 위치: H1·B 치수의 위 끝, 없으면 H·HB 치수의 아래 끝.
+      const datum = tall.find((s) => s.name === "H1" || s.name === "B")?.to ?? tall.find((s) => s.name === "H")?.from ?? tall.find((s) => s.name === "HB")?.from;
+      const ground = -(front[1] + origin.bottom);
+      const zMap = axisMap(tall, scale, datum ?? ground);
+      const wide = (box) => good.filter((s) => s.axis === "x" && inView(box, s));
+      // 좌우로 대칭인 치수(L, D)의 가운데가 세로 중심선입니다.
+      const axisX = front[0] + origin.cx, across = wide(front).find((s) => s.name === "L") || wide(front).find((s) => s.name === "D");
+      const xMap = axisMap(wide(front), scale, across ? (across.from + across.to) / 2 : axisX);
+      const axisY = side ? side[0] + origin.cy : 0, yMap = side ? axisMap(wide(side), scale, axisY) : null;
+      const X = (v) => xMap(axisX + v), Z = (v) => zMap(-(front[1] + origin.bottom - v)), Y = (v) => (yMap ? -yMap(axisY - v) : v * scale);
+      const mapped = parts.map((part) => {
+        const c = part.center, at = [X(c[0]), Y(c[1]), Z(c[2])];
+        const along = (i, v) => (i === 0 ? X(c[0] + v) - at[0] : i === 1 ? Y(c[1] + v) - at[1] : Z(c[2] + v) - at[2]);
+        const length = (i, d) => Math.abs(along(i, d / 2) - along(i, -d / 2));
+        const k = "xyz".indexOf(part.axis), size = [...part.size];
+        let profile = part.profile;
+        if (part.type === "box") [0, 1, 2].forEach((i) => (size[i] = length(i, size[i])));
+        else if (part.type === "cylinder") { size[2] = length(k, size[2]); size[0] = length(k === 2 ? 0 : 2, size[0]); size[1] *= scale; }
+        else if (part.type === "revolve") profile = profile.map(([r, h]) => [length(2, r * 2) / 2, along(k, h)]);
+        else if (part.type === "loft") profile = profile.map(([h, ra, rb]) => [along(2, h), length(0, ra * 2) / 2, (rb ?? ra) * scale]);
+        else if (part.type === "extrude") { profile = profile.map(([u, v]) => [along(0, u), along(2, v)]); size[2] = length(1, size[2]); }
+        // 배관 몸체의 양 끝은 면간 치수(L) 그대로 둡니다.
+        if (part.name === "배관 몸체" && across?.name === "L") {
+          const low = Math.min(...profile.map((q) => q[1])), high = Math.max(...profile.map((q) => q[1]));
+          profile = profile.map(([r, h]) => [r, ((h - low) / (high - low) - 0.5) * across.value]);
+          at[0] = 0;
+        }
+        return { ...part, center: at, size, profile };
+      });
+      // 만든 형상의 면이나 중심이 치수의 양 끝에 실제로 있는지 잽니다. 읽기만 하고 반영 못 한 치수는 맞췄다고 하지 않습니다.
+      const solids = mapped.map((part) => new THREE.Box3().setFromBufferAttribute(partGeometry(part).attributes.position).translate(new THREE.Vector3(...part.center)));
+      const marks = ["x", "y", "z"].map((i) => [0, ...solids.flatMap((b) => [b.min[i], (b.min[i] + b.max[i]) / 2, b.max[i]])]);
+      const there = (i, v, value) => marks[i].some((m) => Math.abs(m - v) <= Math.max(1.5, value * 0.02));
+      const built = (s) => {
+        if (s.axis === "z") return there(2, zMap(-s.to), s.value) && there(2, zMap(-s.from), s.value);
+        if (inView(front, s)) return there(0, xMap(s.from), s.value) && there(0, xMap(s.to), s.value);
+        return !!side && there(1, -yMap(s.from), s.value) && there(1, -yMap(s.to), s.value);
+      };
+      const values = (list) => [...new Map(list.map((s) => [s.name, s.value])).entries()];
+      const done = values(good.filter(built));
+      if (done.length < 2) return null;
+      return { parts: mapped, used: done, size: table.size, asked: table.asked,
+        missing: names.filter((n) => !done.some(([name]) => name === n)) };
+    }
+
+    // 치수 화살표가 있는 벡터 도면이면 형상선만 그린 그림을 돌려줍니다. 스캔 그림이면 null.
+    async function shapeSheet([x0, y0, x1, y1], marked = false) {
+      if (!pdfDoc) return null;
+      const page = await pdfDoc.getPage(Number(pageSelect.value) || 1);
+      const base = page.getViewport({ scale: 1 }), zoom = 2400 / Math.max(x1 - x0, y1 - y0);
+      const viewport = page.getViewport({ scale: (2400 / Math.max(base.width, base.height)) * zoom, offsetX: -x0 * zoom, offsetY: -y0 * zoom });
+      const sheet = document.createElement("canvas");
+      sheet.width = Math.round((x1 - x0) * zoom);
+      sheet.height = Math.round((y1 - y0) * zoom);
+      const inside = (shape) => shape.points.some(([x, y]) => x > -20 && x < sheet.width + 20 && y > -20 && y < sheet.height + 20);
+      const lines = splitLines((await pdfShapes(page, viewport)).filter(inside), 2400);
+      if (lines.arrows.length < 4) return null;
+      const g = sheet.getContext("2d", { willReadFrequently: true });
+      g.fillStyle = "#fff";
+      g.fillRect(0, 0, sheet.width, sheet.height);
+      paintLines(g, lines, marked);
+      return { sheet, g, zoom, arrows: lines.arrows.length, dropped: lines.segments.filter((s) => s.drop).length, lines };
+    }
+
     async function regionSheet([x0, y0, x1, y1], raw = false) {
       const zoom = 2400 / Math.max(x1 - x0, y1 - y0);
       const sheet = document.createElement("canvas");
@@ -1470,6 +2000,9 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         await page.render({ canvasContext: g, viewport: page.getViewport({ scale, offsetX: -x0 * zoom, offsetY: -y0 * zoom }) }).promise;
       } else g.drawImage(preview, x0, y0, x1 - x0, y1 - y0, 0, 0, sheet.width, sheet.height);
       if (raw) return { sheet, g, zoom }; // Claude 에게는 색과 표 제목이 있는 그대로 보냅니다.
+      // 벡터 PDF 는 치수선·중심선을 뺀 형상선으로 바꿔 씁니다.
+      const shaped = await shapeSheet([x0, y0, x1, y1]).catch((err) => (console.warn(err), null));
+      if (shaped) return { sheet: shaped.sheet, g: shaped.g, zoom };
       // 카탈로그의 색칠(제목 띠, 표의 줄무늬, 사진의 밝은 곳)은 도면 선이 아니므로 지웁니다.
       const shade = g.getImageData(0, 0, sheet.width, sheet.height), d = shade.data;
       for (let i = 0; i < d.length; i += 4) {
@@ -1531,11 +2064,20 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           g.save(); g.translate(b[0] + w, b[1]); g.scale(-1, 1); g.drawImage(cut, 0, 0); g.restore();
         }
         const [f, t] = boxes.map((box) => box && silhouette(sheet, box, views.stroke));
-        const parts = cleanParts(traceParts(f, t, 1));
+        const traced = traceParts(f, t, 1);
+        let parts = cleanParts(traced);
         // 큰 덩어리를 못 찾거나 조각 상자가 여럿이면 형상을 잘못 읽은 것이므로 내놓지 않습니다.
         const loose = parts.filter((part) => part.name.startsWith("부속 기기")).length;
-        unsure = parts.length > 0 && (loose > 2 || loose === parts.length);
+        // 옆 기기 상자가 전체만큼 크거나, 전체가 납작한 판이면 도면 배치를 잘못 읽은 것입니다.
+        const spans = parts.map((part) => new THREE.Box3().setFromBufferAttribute(partGeometry(part).attributes.position).translate(new THREE.Vector3(...part.center)));
+        const all = spans.reduce((sum, box) => sum.union(box), new THREE.Box3()).getSize(new THREE.Vector3());
+        const huge = parts.some((part, i) => part.name.startsWith("부속 기기") && spans[i].max.z - spans[i].min.z > 0.6 * all.z);
+        const flat = all.z < 0.3 * Math.max(all.x, all.y);
+        unsure = parts.length > 0 && (loose > 2 || loose === parts.length || huge || flat);
         if (!parts.length || unsure) return false;
+        // 도면의 치수선에 표 값을 연결해 위치와 크기를 mm 로 고정합니다.
+        const anchored = await anchorParts(region, [left, top, right, floor], boxes, parts, traced.origin).catch((err) => (console.warn(err), null));
+        if (anchored) parts = cleanParts(anchored.parts);
         clearResult();
         general = { views: "도면 선", parts };
         shapeSel.value = "general";
@@ -1544,7 +2086,10 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         showGeneralFields();
         document.getElementById("generalBox").open = true;
         const used = boxes[1] ? "정면도와 측면도를 찾았습니다. " : "정면도만 찾았습니다. ";
-        statusEl.textContent = `${used}'전체 높이'에 실제 높이를 넣으면 mm 크기가 됩니다.`;
+        statusEl.textContent = anchored
+          ? `${used}${anchored.size} 사이즈${anchored.asked ? "" : "(표의 첫 줄)"}의 치수 ${anchored.used.map(([n, v]) => `${n}=${v}`).join(", ")} 를 도면의 치수선 위치에 맞추고 형상에 들어간 것을 확인했습니다. 나머지 위치와 크기는 도면 비례로 추정한 값입니다.` +
+            (anchored.missing.length ? ` 형상에 반영하지 못한 치수: ${anchored.missing.join(", ")}.` : "")
+          : `${used}'전체 높이'에 실제 높이를 넣으면 mm 크기가 됩니다.`;
         return true;
       } catch (err) {
         console.warn(err);
@@ -1710,7 +2255,12 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
     }
 
     // 부품이 X, Y, Z 로 차지하는 범위
-    function partExtent({ type, axis, center, size: [a, b, c], tilt = 0 }) {
+    function partExtent({ type, axis, center, size: [a, b, c], tilt = 0, profile }) {
+      if (type === "hexa") {
+        const cos = Math.cos((tilt * Math.PI) / 180), sin = Math.sin((tilt * Math.PI) / 180);
+        const points = profile.map(([x, y, z]) => [x * cos + z * sin + center[0], y + center[1], -x * sin + z * cos + center[2]]);
+        return center.map((v, i) => [Math.min(...points.map((q) => q[i])), v, Math.max(...points.map((q) => q[i]))]);
+      }
       const at = "xyz".indexOf(axis);
       const half = [0, 1, 2].map((i) => {
         if (type === "box") return [a, b, c][i] / 2;
@@ -1750,6 +2300,211 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       return { ok, failed, unchecked: dimensions.map((d) => d.letter).filter((letter) => !done.has(letter)) };
     }
 
+    // ---- 치수선 기준 읽기: 좌표는 도면 선에서, "어느 치수가 어디부터 어디까지인지"는 Claude 가 정합니다 (사용자 승인 2026-12-28) ----
+    // 치수선에 번호를 붙인 도면 그림을 만듭니다. 벡터 도면이 아니거나 치수선을 못 찾으면 null.
+    async function markedSheet(region) {
+      const wide = await shapeSheet(region);
+      if (!wide) return null;
+      const spans = [];
+      for (const s of dimensionSpans(wide.lines))
+        if (!spans.some((q) => q.axis === s.axis && Math.abs(q.from - s.from) < 4 && Math.abs(q.to - s.to) < 4 && Math.abs(q.at - s.at) < 6)) spans.push(s);
+      if (spans.length < 2) return null;
+      // 치수선과 도면 뷰가 모두 들어가는 부분만 크게 다시 그립니다.
+      const found = findViews((await regionSheet(region)).sheet)[2];
+      const xs = spans.flatMap((s) => (s.axis === "x" ? [s.from, s.to] : [s.at])), ys = spans.flatMap((s) => (s.axis === "x" ? [s.at] : [s.from, s.to]));
+      if (found) { xs.push(found[0], found[2]); ys.push(found[1], found[3]); }
+      const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      const pad = Math.max(box[2] - box[0], box[3] - box[1]) * (found ? 0.05 : 0.15);
+      const crop = [region[0] + Math.max(0, box[0] - pad) / wide.zoom, region[1] + Math.max(0, box[1] - pad) / wide.zoom,
+        region[0] + Math.min(wide.sheet.width, box[2] + pad) / wide.zoom, region[1] + Math.min(wide.sheet.height, box[3] + pad) / wide.zoom];
+      const near = await regionSheet(crop, true);
+      // Claude 가 그림을 줄이지 않는 크기(긴 변 2576px, 28px 조각 4784개)로 맞춰야 좌표가 그대로 맞습니다.
+      let scale = Math.min(1, 2576 / Math.max(near.sheet.width, near.sheet.height));
+      while (Math.ceil((near.sheet.width * scale) / 28) * Math.ceil((near.sheet.height * scale) / 28) > 4700) scale *= 0.99;
+      const sheet = document.createElement("canvas");
+      sheet.width = Math.round(near.sheet.width * scale);
+      sheet.height = Math.round(near.sheet.height * scale);
+      const g = sheet.getContext("2d");
+      g.drawImage(near.sheet, 0, 0, sheet.width, sheet.height);
+      const at = (v, i) => Math.round((region[i] + v / wide.zoom - crop[i]) * near.zoom * scale);
+      const moved = spans.map((s, id) => {
+        const i = s.axis === "x" ? 0 : 1;
+        return { id, axis: s.axis, from: at(s.from, i), to: at(s.to, i), at: at(s.at, 1 - i) };
+      });
+      // 좌표 눈금과 치수선 번호 (번호는 치수 기호를 가리지 않게 선의 아래나 오른쪽에 둡니다)
+      g.font = "13px Arial";
+      g.textBaseline = "top";
+      g.fillStyle = "#080";
+      for (let x = 100; x < sheet.width; x += 100) { g.fillRect(x, 0, 1, 10); g.fillText(String(x), x + 3, 1); }
+      for (let y = 100; y < sheet.height; y += 100) { g.fillRect(0, y, 10, 1); g.fillText(String(y), 12, y - 7); }
+      g.font = "bold 14px Arial";
+      for (const s of moved) {
+        const mid = (s.from + s.to) / 2, x = s.axis === "x" ? mid + 8 : s.at + 5, y = s.axis === "x" ? s.at + 5 : mid + 8;
+        const label = "#" + s.id;
+        g.fillStyle = "#fff"; g.fillRect(x, y, g.measureText(label).width + 4, 15);
+        g.fillStyle = "#c00"; g.fillText(label, x + 2, y + 1);
+      }
+      return { sheet, spans: moved, map: { zoom: (near.zoom * scale) / wide.zoom, x: at(0, 0), y: at(0, 1) } };
+    }
+    // 치수 끝 위치(px)에서는 표의 값이 정확히 맞고, 그 사이는 비례로 옮기는 px → mm 변환
+    function pixelMap(links, k, origin) {
+      const nodes = [];
+      const node = (p) => {
+        let n = nodes.find((m) => Math.abs(m.p - p) < 4);
+        if (!n) nodes.push((n = { p, v: null }));
+        return n;
+      };
+      const ties = links.map(([a, b, v]) => [node(a), node(b), v]);
+      const spread = () => {
+        for (let again = true; again;) {
+          again = false;
+          for (const [a, b, v] of ties) {
+            if (a.v !== null && b.v === null) { b.v = a.v + v; again = true; }
+            else if (b.v !== null && a.v === null) { a.v = b.v - v; again = true; }
+          }
+        }
+      };
+      for (const [a, b, v] of ties) if (Math.abs((a.p + b.p) / 2 - origin) < 6 && a.v === null && b.v === null) { a.v = -v / 2; b.v = v / 2; }
+      spread();
+      const zero = node(origin);
+      if (zero.v === null) zero.v = 0;
+      spread();
+      for (const n of nodes) if (n.v === null) { n.v = (n.p - origin) * k; spread(); }
+      nodes.sort((a, b) => a.p - b.p);
+      return (p) => {
+        if (p <= nodes[0].p) return nodes[0].v + (p - nodes[0].p) * k;
+        for (let i = 0; i + 1 < nodes.length; i++) {
+          const a = nodes[i], b = nodes[i + 1];
+          if (p <= b.p) return a.v + ((p - a.p) / (b.p - a.p)) * (b.v - a.v);
+        }
+        const last = nodes[nodes.length - 1];
+        return last.v + (p - last.p) * k;
+      };
+    }
+    // Claude 가 px 로 답한 부품을 mm 모델로 바꿉니다.
+    function partsFromPixels(data, spans) {
+      const side = data.origin.side_x, turn = data.origin.side_front === "right" ? -1 : 1;
+      const links = [];
+      for (const d of data.dimensions) {
+        if (!["x", "y", "z"].includes(d.direction) || !(d.value > 0) || (d.direction === "y" && !(side >= 0))) continue;
+        const span = spans.find((s) => s.id === d.span);
+        const ends = span ? [span.from, span.to] : d.ends.length === 2 ? [...d.ends].sort((a, b) => a - b) : null;
+        if (ends && ends[1] - ends[0] > 4) links.push({ ...d, a: ends[0], b: ends[1] });
+      }
+      const ratios = links.map((l) => l.value / (l.b - l.a)).sort((a, b) => a - b);
+      const k = ratios.length ? ratios[Math.floor(ratios.length / 2)] : 1;
+      // 그림 비율과 동떨어진 연결은 치수를 잘못 짚은 것일 수 있어 쓰지 않습니다.
+      const good = links.filter((l) => { const r = l.value / ((l.b - l.a) * k); return r > 0.4 && r < 2.5; });
+      const along = (direction) => good.filter((l) => l.direction === direction);
+      const X = pixelMap(along("x").map((l) => [l.a, l.b, l.value]), k, data.origin.front_x);
+      const up = pixelMap(along("z").map((l) => [-l.b, -l.a, l.value]), k, -data.origin.base_z), Z = (y) => up(-y);
+      const deep = pixelMap(along("y").map((l) => [l.a - side, l.b - side, l.value]), k, 0), Y = (p) => turn * deep(p);
+      const parts = data.parts.filter((p) => p.rect.length === 4).map((p) => {
+        const [x0, x1] = [p.rect[0], p.rect[2]].sort((a, b) => a - b), [top, bottom] = [p.rect[1], p.rect[3]].sort((a, b) => a - b);
+        const tilted = Math.abs(p.tilt) > 1;
+        const xa = X(x0), xb = X(x1), za = Z(bottom), zb = Z(top);
+        const w = tilted ? (x1 - x0) * k : xb - xa, h = tilted ? (bottom - top) * k : zb - za;
+        const cx = tilted ? X((x0 + x1) / 2) : (xa + xb) / 2;
+        const cz = tilted || (p.type !== "box" && p.axis !== "z") ? Z((top + bottom) / 2) : (za + zb) / 2;
+        const deepness = p.depth.length === 2 ? p.depth.map(Y).sort((a, b) => a - b) : null;
+        const ylen = deepness ? deepness[1] - deepness[0] : w, cy = deepness ? (deepness[0] + deepness[1]) / 2 : 0;
+        const tall = !tilted && p.type !== "box" && p.axis !== "z" ? 2 * (zb - cz) : h;
+        const [across, length] = p.axis === "x" ? [tall, w] : p.axis === "y" ? [tall, ylen] : [w, h];
+        const taper = p.taper.map((v) => v * k);
+        const size = p.type === "box" ? [w, ylen, h] : p.type === "cylinder" ? [across, 0, length]
+          : p.type === "cone" ? [taper.length > 1 ? taper[0] : across, taper.length > 1 ? taper[1] : across * 0.6, length]
+          : p.type === "dish" ? [across, p.taper[0] ? 1 : 0, length] : [across, taper[0] || across * 0.1, 0];
+        return { name: p.name, type: p.type, axis: p.type === "box" ? "z" : p.axis, center: [cx, cy, cz], size, tilt: p.tilt };
+      });
+      const checks = good.map((l) => {
+        const ends = l.direction === "x" ? [X(l.a), X(l.b)] : l.direction === "z" ? [Z(l.b), Z(l.a)] : [Y(l.a - side), Y(l.b - side)].sort((a, b) => a - b);
+        return { letter: l.letter, value: l.value, axis: l.direction, from: ends[0], to: ends[1] };
+      });
+      const made = cleanParts(parts);
+      // 기운 부품은 그림이 비례가 아니면 어긋나므로, 그림에서 치수 끝에 닿아 있으면 mm 에서도 닿게 옮깁니다.
+      // 기운 부품끼리는 떨어지지 않게 같은 만큼 함께 옮깁니다.
+      const shift = [0, 0, 0];
+      data.parts.filter((p) => p.rect.length === 4).forEach((p, n) => {
+        const part = made[n];
+        if (!part?.tilt) return;
+        const [x0, y0, x1, y1] = p.rect;
+        const drawn = partExtent({ type: p.type, axis: "z", center: [(x0 + x1) / 2, 0, -(y0 + y1) / 2], size: p.type === "box" ? [Math.abs(x1 - x0), 1, Math.abs(y1 - y0)] : [Math.abs(x1 - x0), 0, Math.abs(y1 - y0)], tilt: p.tilt });
+        good.forEach((l, j) => {
+          const i = "xyz".indexOf(l.direction);
+          if (i === 1) return;
+          const pixels = i === 0 ? [l.a, l.b] : [-l.b, -l.a], wanted = [checks[j].from, checks[j].to];
+          for (const face of [0, 2]) for (const end of [0, 1])
+            if (!shift[i] && Math.abs(drawn[i][face] - pixels[end]) <= 12) shift[i] = wanted[end] - partExtent(part)[i][face];
+        });
+      });
+      for (const part of made) if (part.tilt) { part.center[0] += shift[0]; part.center[2] += shift[2]; }
+      snapParts(made, checks, 10 * k);
+      for (const part of made) { part.center = part.center.map((v) => Math.round(v * 100) / 100); part.size = part.size.map((v) => Math.round(v * 100) / 100); }
+      for (const check of checks) { check.from = Math.round(check.from * 100) / 100; check.to = Math.round(check.to * 100) / 100; }
+      return { parts: made, checks };
+    }
+    // 치수 끝에 조금 못 미치는 부품의 면은 그 끝에 맞춥니다.
+    function snapParts(parts, checks, reach) {
+      for (const check of checks) {
+        const i = "xyz".indexOf(check.axis);
+        for (const v of [check.from, check.to]) {
+          if (parts.some((part) => partExtent(part)[i].some((m) => Math.abs(m - v) <= 0.5))) continue;
+          let best = null;
+          for (const part of parts) {
+            const [low, mid, high] = partExtent(part)[i];
+            for (const face of [low, mid, high]) if (Math.abs(face - v) <= reach && (!best || Math.abs(face - v) < Math.abs(best.face - v))) best = { part, face, low, mid, high };
+          }
+          if (!best) continue;
+          const { part, face, low, mid, high } = best;
+          if (part.tilt || face === mid) part.center[i] += v - face;
+          else { // 반대쪽 면은 그대로 두고 이쪽 면만 옮깁니다.
+            const ends = face === low ? [v, high] : [low, v], span = ends[1] - ends[0];
+            part.center[i] = (ends[0] + ends[1]) / 2;
+            if (part.type === "box") part.size[i] = span;
+            else if (part.axis === check.axis) part.size[2] = span;
+            else {
+              if (part.type === "cone") part.size[1] *= span / (high - low);
+              part.size[0] *= span / (high - low);
+            }
+          }
+        }
+      }
+    }
+    function lineRequest(marked, hint, learnedText, words) {
+      const object = (properties) => ({ type: "object", properties, required: Object.keys(properties) });
+      const list = (items) => ({ type: "array", items }), text = { type: "string" }, number = { type: "number" };
+      const schema = object({
+        equipment: text, size_used: text,
+        origin: object({ front_x: number, base_z: number, side_x: number, side_front: { type: "string", enum: ["left", "right"] } }),
+        dimensions: list(object({ letter: text, value: number, meaning: text, direction: { type: "string", enum: ["x", "y", "z", "none"] }, span: number, ends: list(number) })),
+        parts: list(object({ name: text, type: { type: "string", enum: ["box", "cylinder", "cone", "dish", "torus"] }, axis: { type: "string", enum: ["x", "y", "z"] }, rect: list(number), depth: list(number), taper: list(number), tilt: number })),
+        note: text
+      });
+      const prompt = "You read a mechanical equipment drawing (often a catalogue page) so that a program can build its 3D model for a marine CAD catalogue (AVEVA Marine). Positions and stated dimensions must be right.\n" +
+        "Image 1 is the drawing, enlarged. Green ticks on the top and left edges are its pixel coordinates; give every position in these pixels. Red labels #n number the dimension lines that a program measured; their exact ends are listed below. " +
+        "Image 2 is the whole area the user selected (model exactly the product drawn there; its table is there)." + (picked ? " Image 3 is the whole page, only for tables and notes of that product." : "") + "\n" +
+        "You do NOT calculate millimetres. You say which dimension is which dimension line, and draw each part as a rectangle in pixels; the program converts them so that the table values come out exactly.\n" +
+        "Measured dimension lines (axis x = horizontal, ends are x pixels at height 'at'; axis z = vertical, ends are y pixels at x 'at'):\n" +
+        marked.spans.map((s) => `#${s.id} ${s.axis} ${s.from}..${s.to} at ${s.at}`).join("\n") + "\n" +
+        "1. Front view = the view that shows the pipe or the longest face from the side. origin.front_x = pixel x of the main vertical axis in it; origin.base_z = pixel y of the pipe or flange centre line, or of the bottom if there is none. " +
+        "If there is a side view, origin.side_x = pixel x of the same vertical axis in it and side_front = which side of that view faces the viewer of the front view; otherwise side_x = -1 and side_front = left.\n" +
+        "2. dimensions: every dimension on the drawing or in its table, value in mm copied exactly. " + (hint ? `Use the table row for size "${hint}". ` : "If the table has several sizes, use the first data row. ") +
+        "A merged table cell applies to every row it spans. A dash means it does not exist. If there are drawings of several variants, model the one whose table you use. Say which row in size_used. " +
+        "direction: x = horizontal in the front view, z = vertical, y = horizontal in the side view (depth). span = the #n of its line. If the line is visible but not numbered, span = -1 and ends = its two pixel ends along that direction; otherwise ends = []. " +
+        "Use direction none for what the shape cannot show (bolt circles, bolt holes, counts, threads, weights, a part that is not drawn). If the same letter is drawn twice (horizontal and vertical), list it twice.\n" +
+        "3. parts: build the whole product from box, cylinder, cone, dish (domed cap) and torus (handwheel rim). axis is the part's own axis (x, y = toward the viewer, z). " +
+        "rect = [left, top, right, bottom] in front view pixels (for axis y the bounding square of the circle). Where a dimension ends on a part's face, put that edge exactly on the dimension line's end pixel. " +
+        "depth = [from, to] in pixels measured from the main vertical axis of the side view (negative = left of it); for a box or axis y give it from the side view, or estimate it in the same pixel scale, negative = toward the viewer; [] means a round part centred on the axis. " +
+        "taper: cone [diameter at the low end, diameter at the high end] in pixels, dish [0 pointing +axis or 1 pointing -axis], torus [tube diameter in pixels], otherwise []. " +
+        "tilt: 0 except for inclined parts (Y-type angle valve bonnet and actuator); then rect is the part as if it stood upright around its real centre (width = diameter, height = length) and tilt is degrees, positive turns the top to the right.\n" +
+        "Rules: main bodies, flanges with visible thickness, necks, yokes (a frame joined top and bottom, open in the middle, with a cylinder inside), actuator housings with their steps, covers and handwheels must all appear; connected parts touch. " +
+        "Leave out bolts, nuts, minor holes and ribs; fill flange bores. Each small side-mounted device (positioner, regulator, gauges) is one box. Part names in Korean.\n" +
+        "In note, say in Korean what you could not read or had to assume, including which dimensions you left out and why.\n" +
+        (learnedText ? "Notes from the user about earlier drawings (follow them where they apply):\n" + learnedText + "\n" : "") +
+        "The PDF text below uses page positions, not image pixels; use it only to read values." + words;
+      return { schema, prompt };
+    }
+
     async function claudeRead(key, dir, traced) {
       running = new AbortController();
       const timeout = setTimeout(() => running.abort("timeout"), 15 * 60 * 1000);
@@ -1773,6 +2528,10 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
             x + Math.min(whole.sheet.width, found[2] + pad) / whole.zoom, y + Math.min(whole.sheet.height, found[3] + pad) / whole.zoom], true)).sheet);
           zoomed = true;
         }
+        // PDF 의 선 정보로 치수선·중심선을 지운 형상선 그림도 함께 보냅니다.
+        let outline = false;
+        const bare = found && (await shapeSheet([region[0] + found[0] / whole.zoom, region[1] + found[1] / whole.zoom, region[0] + found[2] / whole.zoom, region[1] + found[3] / whole.zoom]).catch(() => null));
+        if (bare) { images.push(bare.sheet); outline = true; }
         if (picked) images.push(preview); // 선택 밖의 표나 주석도 볼 수 있게
         const object = (properties) => ({ type: "object", properties, required: Object.keys(properties) });
         const list = (items) => ({ type: "array", items }), text = { type: "string" }, number = { type: "number" };
@@ -1788,6 +2547,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         const learnedText = dir ? await learned(dir).catch(() => "") : "";
         const prompt = "You read a mechanical equipment drawing (often a catalogue page) and build a 3D model of it for a marine CAD catalogue (AVEVA Marine), so shape, part positions and stated dimensions matter.\n" +
           "Image 1 is the area the user selected: model exactly the product drawn there." + (zoomed ? " Image 2 is the drawing views of that selection, enlarged." : "") +
+          (outline ? " One image shows the same views with dimension, extension and centre lines removed using the PDF's vector data: take the shape outline from it and the dimensions from the original." : "") +
           (picked ? " The last image is the whole page; use it only for tables, labels and notes that belong to that product." : "") + "\n" +
           "Steps:\n1. Identify the equipment type and what each view shows.\n" +
           "2. List every dimension written on the drawing or in its table, in mm. " + (hint ? `Use the table row for size "${hint}". ` : "If the table has several sizes, use the first data row. ") +
@@ -1810,18 +2570,29 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           (learnedText ? "Notes from the user about earlier drawings (follow them where they apply):\n" + learnedText + "\n" : "") +
           (traced ? "A program also traced the outlines (units are pixels, only proportions count; it may be wrong):\n" + JSON.stringify(traced, (k, v) => (typeof v === "number" ? Math.round(v) : v)).slice(0, 8000) + "\n" : "") +
           await pageText(region);
+        // 치수선이 있는 벡터 도면은 치수선 기준으로 읽고, 그림뿐인 도면은 위의 방식으로 읽습니다.
+        const marked = await markedSheet(region).catch((err) => (console.warn(err), null));
+        const byLines = marked && lineRequest(marked, hint, learnedText, await pageText(region));
+        const ask = byLines ? [marked.sheet, images[0], ...(picked ? [preview] : [])] : images;
         const read = async (request) => {
-          const answer = await askClaude(key, request, schema, images, running.signal).catch((err) => { cost += err.cost || 0; throw err; });
+          const answer = await askClaude(key, request, byLines ? byLines.schema : schema, ask, running.signal).catch((err) => { cost += err.cost || 0; throw err; });
           cost += answer.cost;
-          const data = answer.data, parts = cleanParts(data.parts);
+          const data = answer.data;
+          const { parts, checks } = byLines ? partsFromPixels(data, marked.spans) : { parts: cleanParts(data.parts), checks: data.checks };
           if (!parts.length) throw new Error("형상을 읽지 못했습니다.");
-          return { data, parts, check: checkDimensions(parts, data.dimensions, data.checks) };
+          const check = checkDimensions(parts, data.dimensions, checks);
+          if (byLines) for (const d of data.dimensions) // 형상에 있어야 하는데 연결이 잘못된 치수도 다시 묻습니다.
+            if (d.direction !== "none" && d.value > 0 && check.unchecked.includes(d.letter) && !check.failed.some((f) => f.letter === d.letter))
+              check.failed.push({ letter: d.letter, why: `the ${d.value} mm value does not fit the dimension line or ends you gave (check span, ends and direction, and put part edges on the end pixels)` });
+          if (byLines) check.unchecked = check.unchecked.filter((letter) => !check.failed.some((f) => f.letter === letter));
+          return { data, parts, checks, check };
         };
-        let best = await read(prompt);
+        const first = byLines ? byLines.prompt : prompt;
+        let best = await read(first);
         if (best.check.failed.length) { // 치수가 안 맞으면 한 번 더 고치게 합니다.
           stage = "치수 맞추는 중";
           try {
-            const again = await read(prompt + "\nYour previous answer:\n" + JSON.stringify(best.data) + "\nA program checked it and these dimensions are not built in. Fix the parts and return the complete answer again:\n" +
+            const again = await read(first + "\nYour previous answer:\n" + JSON.stringify(best.data) + "\nA program checked it and these dimensions are not built in. Fix the parts and return the complete answer again:\n" +
               best.check.failed.map((f) => `- ${f.letter}: ${f.why}`).join("\n"));
             if (again.check.failed.length <= best.check.failed.length && again.check.ok.length >= best.check.ok.length) best = again;
           } catch (err) {
@@ -1829,9 +2600,9 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
             console.warn(err);
           }
         }
-        const { data, parts, check } = best;
+        const { data, parts, checks, check } = best;
         clearResult();
-        general = { views: `${data.equipment} · ${data.size_used} · ${data.note}`, parts, dimensions: data.dimensions, checks: data.checks };
+        general = { views: `${data.equipment} · ${data.size_used} · ${data.note}`, parts, dimensions: data.dimensions, checks };
         shapeSel.value = "general";
         buildMesh();
         frameGeneral();
@@ -2544,10 +3315,613 @@ Rules:
       })?.edge || null;
     }
 
+    // ---- 3D 에서 부품을 눌러 고치기: 도면을 완벽히 읽지 못한 곳을 직접 보완합니다 ----
+    const TYPE_LABELS = { box: "상자", hexa: "변형 상자", cylinder: "원통", cone: "원뿔", dish: "둥근 뚜껑", torus: "고리(핸들)" };
+    let undoSteps = [], redoSteps = [], undoOwner = null;
+    const editing = () => shapeSel.value === "general" && built && general;
+    // 고치기 전 상태를 담아 둡니다. 새로 해석하면 비웁니다.
+    function remember() {
+      if (undoOwner !== general) { undoSteps = []; undoOwner = general; }
+      redoSteps = [];
+      undoSteps.push(JSON.stringify(general.parts));
+      if (undoSteps.length > 100) undoSteps.shift();
+    }
+    function applyEdit(refill = true) {
+      rebuildGeneral();
+      showGeneralFields();
+      if (refill) fillPartBox();
+      if (sub) placeSub();
+      if (learnDir && record?.data) { // 고친 내용도 학습 기록에 덧붙입니다 (목록에서 고칠 때와 같음).
+        record.data.edited = hierarchyOf("general").parts;
+        saveRecord(learnDir).catch((err) => console.warn(err));
+      }
+    }
+    function partAt(clientX, clientY) {
+      const box = renderer.domElement.getBoundingClientRect();
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2(((clientX - box.left) / box.width) * 2 - 1, -((clientY - box.top) / box.height) * 2 + 1), camera);
+      const meshes = meshGroup.children.filter((m) => m.isMesh);
+      const hit = ray.intersectObjects(meshes, false)[0];
+      return hit ? meshes.indexOf(hit.object) : -1;
+    }
+    function closePart() {
+      if (edgeBox.dataset.part === undefined) return;
+      cancelCut();
+      clearSub();
+      delete edgeBox.dataset.part;
+      edgeBox.classList.add("hidden");
+      edgeBox.classList.replace("w-56", "w-44");
+      if (generalPick !== -1) { generalPick = -1; if (general) rebuildGeneral(); }
+    }
+    function openPart(i, x, y) {
+      closeEdge();
+      cancelCut();
+      clearSub();
+      generalPick = i;
+      edgeBox.dataset.part = i;
+      edgeBox.classList.replace("w-44", "w-56");
+      rebuildGeneral();
+      fillPartBox();
+      edgeBox.classList.remove("hidden");
+      const area = host.getBoundingClientRect();
+      // 고치는 부품과 화살표를 가리지 않게 화면 가장자리에 둡니다.
+      edgeBox.style.left = `${x - area.left > area.width * 0.62 ? 8 : area.width - edgeBox.offsetWidth - 8}px`;
+      edgeBox.style.top = "8px";
+    }
+    function fillPartBox() {
+      if (edgeBox.dataset.part === undefined) return;
+      const i = Number(edgeBox.dataset.part), part = general?.parts[i];
+      if (!part) return closePart();
+      const control = "w-full rounded-lg border border-black/15 px-1.5 py-1 font-mono text-[11px]";
+      const field = (name, input) => {
+        const label = document.createElement("label");
+        label.className = "flex flex-col gap-0.5 text-[10px] text-[#6e6e73]";
+        input.className = control + " text-[#1d1d1f]";
+        input.addEventListener("keydown", (e) => { if (e.key === "Escape") closePart(); else if (e.key === "Enter") input.blur(); });
+        label.append(name, input);
+        return label;
+      };
+      const number = (name, value, set, positive) => {
+        const input = document.createElement("input");
+        input.type = "number";
+        input.value = Math.round(value * 100) / 100;
+        input.addEventListener("change", () => {
+          const v = Number(input.value), ok = input.value !== "" && Number.isFinite(v) && (!positive || v > 0);
+          input.style.borderColor = ok ? "" : "#ef4444";
+          if (!ok) return;
+          remember();
+          set(v);
+          applyEdit(false);
+        });
+        return field(name, input);
+      };
+      const choice = (name, options, value, set) => {
+        const input = document.createElement("select");
+        input.append(...Object.entries(options).map(([key, text]) => new Option(text, key)));
+        input.value = value;
+        input.addEventListener("change", () => { remember(); cancelCut(); clearSub(); set(input.value); applyEdit(); });
+        return field(name, input);
+      };
+      const grid = (columns, items) => {
+        const box = document.createElement("div");
+        box.className = columns === 3 ? "grid grid-cols-3 gap-1" : "grid grid-cols-2 gap-1";
+        box.append(...items);
+        return box;
+      };
+      const title = document.createElement("input");
+      title.value = part.name;
+      title.className = control + " font-semibold";
+      title.addEventListener("change", () => { remember(); part.name = title.value.trim() || part.name; applyEdit(false); });
+      title.addEventListener("keydown", (e) => { if (e.key === "Escape") closePart(); else if (e.key === "Enter") title.blur(); });
+      // 모양을 바꿔도 차지하는 크기는 그대로 둡니다.
+      const reshape = (type) => {
+        const [w, d, h] = partExtent({ ...part, tilt: 0 }).map(([low, , high]) => high - low);
+        const at = part.type === "box" || part.type === "hexa" || !TYPE_LABELS[part.type] ? 2 : "xyz".indexOf(part.axis);
+        const spans = [w, d, h], length = spans[at] || h, across = Math.max(...spans.filter((_, n) => n !== at));
+        part.axis = "xyz"[at];
+        part.size = type === "box" ? [w, d, h] : type === "cylinder" ? [across, 0, length] : type === "cone" ? [across, across * 0.6, length]
+          : type === "dish" ? [across, 0, length] : [across, across * 0.1, 0];
+        part.type = type;
+        part.profile = [];
+      };
+      const { hexa, ...plain } = TYPE_LABELS; // 변형 상자는 모서리를 끌면 저절로 됩니다.
+      const shapes = part.type === "hexa" ? TYPE_LABELS : TYPE_LABELS[part.type] ? plain : { [part.type]: "윤곽 형상", ...plain };
+      const kinds = [choice("모양", shapes, part.type, reshape)];
+      if (part.type !== "box" && part.type !== "hexa") kinds.push(choice("축 방향", { x: "X (좌우)", y: "Y (앞뒤)", z: "Z (위아래)" }, part.axis, (v) => (part.axis = v)));
+      const sizes = (SIZE_NAMES[part.type] || []).map((name, k) => name && number(name, part.size[k], (v) => {
+        if (part.type === "hexa") part.profile = part.profile.map((q) => q.map((c, a) => (a === k ? (c * v) / part.size[k] : c)));
+        part.size[k] = v;
+      }, part.type === "hexa" || k !== 1)).filter(Boolean);
+      const places = ["위치 X", "위치 Y", "위치 Z"].map((name, k) => number(name, part.center[k], (v) => (part.center[k] = v)));
+      const action = (text, run, style) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = text;
+        button.className = "rounded-lg border border-black/10 px-2 py-1 " + style;
+        button.addEventListener("click", run);
+        return button;
+      };
+      const lineButton = (part.type === "box" || part.type === "hexa" || roundKind(part)) && !cut
+        ? [action(roundKind(part) ? "나누기" : "선 추가", () => { clearSub(); cut = { part: i }; fillPartBox(); }, "w-full font-semibold hover:bg-black/5")] : [];
+      edgeBox.replaceChildren(title, cut && cut.part === i ? cutFields(part) : subFields(part, number), ...lineButton, grid(2, kinds), grid(3, sizes), grid(3, places),
+        grid(2, [number("기울기 (도)", part.tilt || 0, (v) => (part.tilt = v))]),
+        grid(2, [action("복사", copyPart, "hover:bg-black/5"), action("삭제", removePart, "text-[#d70015] hover:bg-red-50")]));
+    }
+    function copyPart() {
+      const i = Number(edgeBox.dataset.part), part = general.parts[i];
+      remember();
+      const next = JSON.parse(JSON.stringify(part));
+      const [low, , high] = partExtent(part)[0];
+      next.name = `${part.name} 복사`.slice(0, 40);
+      next.center[0] += (high - low) * 1.1; // 겹치지 않게 옆에 놓습니다.
+      general.parts.push(next);
+      clearSub();
+      generalPick = general.parts.length - 1;
+      edgeBox.dataset.part = generalPick;
+      applyEdit();
+    }
+    function removePart() {
+      remember();
+      general.parts.splice(Number(edgeBox.dataset.part), 1);
+      closePart();
+      applyEdit();
+    }
+    window.addEventListener("keydown", (e) => {
+      if (!editing() || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      const letter = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && (letter === "z" || letter === "y")) {
+        const redo = letter === "y" || e.shiftKey, from = redo ? redoSteps : undoSteps;
+        if (undoOwner !== general || !from.length) return;
+        e.preventDefault();
+        (redo ? undoSteps : redoSteps).push(JSON.stringify(general.parts));
+        general.parts = JSON.parse(from.pop());
+        closePart();
+        applyEdit();
+      } else if (edgeBox.dataset.part !== undefined && (e.key === "Delete" || e.key === "Escape")) {
+        e.preventDefault();
+        if (e.key === "Delete") removePart();
+        else if (cut) { cancelCut(); fillPartBox(); }
+        else if (sub) { clearSub(); fillPartBox(); }
+        else closePart();
+      }
+    });
+
+    // ---- 모서리와 면을 끌어 모양 바꾸기 (고른 부품을 한 번 더 클릭) ----
+    let sub = null, gizmoDown = false, drag = null, altDown = false;
+    const gizmo = new TransformControls(camera, renderer.domElement);
+    const handle = new THREE.Object3D();
+    scene.add(handle, gizmo.getHelper());
+    gizmo.space = "local";
+    gizmo.size = 0.8;
+    const bits = (i) => [i & 1, (i >> 1) & 1, (i >> 2) & 1];
+    const gridOf = (part) => (part.type === "hexa" && part.grid) || [2, 2, 2];
+    const cornersOf = (part) => (part.type === "hexa" ? part.profile.map((q) => [...q]) : Array.from({ length: 8 }, (_, i) => bits(i).map((b, a) => (b - 0.5) * part.size[a])));
+    const turnPoint = ([x, y, z], tilt) => {
+      const cos = Math.cos((tilt * Math.PI) / 180), sin = Math.sin((tilt * Math.PI) / 180);
+      return [x * cos + z * sin, y, -x * sin + z * cos];
+    };
+    // 옮긴 꼭짓점으로 부품을 다시 정리합니다. 다시 반듯한 상자가 되면 상자로 둡니다.
+    function setCorners(part, points, grid = gridOf(part)) {
+      const low = [0, 1, 2].map((a) => Math.min(...points.map((q) => q[a]))), high = [0, 1, 2].map((a) => Math.max(...points.map((q) => q[a])));
+      const mid = low.map((v, a) => (v + high[a]) / 2), move = turnPoint(mid, part.tilt || 0);
+      part.center = part.center.map((v, a) => v + move[a]);
+      part.size = high.map((v, a) => v - low[a]);
+      const local = points.map((q) => q.map((v, a) => v - mid[a]));
+      const square = local.length === 8 && local.every((q, i) => q.every((v, a) => Math.abs(v - (bits(i)[a] - 0.5) * part.size[a]) < 0.01));
+      part.type = square && part.size.every((v) => v > 0.01) ? "box" : "hexa";
+      part.axis = "z";
+      part.profile = part.type === "box" ? [] : local;
+      if (part.type === "hexa") part.grid = [...grid];
+      else delete part.grid;
+    }
+    const meshOf = (i) => meshGroup.children.filter((m) => m.isMesh)[i];
+    const roundKind = (part) => part.type === "cylinder" || part.type === "cone";
+    // 고른 모서리·면의 선분(화면 표시용 world 좌표)과 가운데 점(부품 좌표)
+    function subShape(part, mesh, pick) {
+      const world = (q) => mesh.localToWorld(new THREE.Vector3(...q));
+      if (pick.kind === "edge" || pick.kind === "face") {
+        const points = cornersOf(part);
+        const chain = pick.kind === "edge" ? pick.corners : [...pick.corners, pick.corners[0]];
+        const lines = chain.slice(1).map((c, i) => [chain[i], c]);
+        return {
+          points: lines.flatMap(([a, b]) => [world(points[a]), world(points[b])]),
+          mid: [0, 1, 2].map((a) => pick.corners.reduce((n, c) => n + points[c][a], 0) / pick.corners.length)
+        };
+      }
+      const at = "xyz".indexOf(part.axis), [u, v] = [0, 1, 2].filter((i) => i !== at);
+      const ring = (end) => {
+        const d = part.type === "cone" ? part.size[end > 0 ? 1 : 0] : part.size[0];
+        const point = (k) => { const q = [0, 0, 0]; q[at] = (end * part.size[2]) / 2; q[u] = (Math.cos(k * Math.PI / 12) * d) / 2; q[v] = (Math.sin(k * Math.PI / 12) * d) / 2; return world(q); };
+        return Array.from({ length: 24 }, (_, k) => [point(k), point(k + 1)]).flat();
+      };
+      const mid = [0, 0, 0];
+      if (pick.kind === "cap") mid[at] = (pick.side * part.size[2]) / 2;
+      else mid[u] = part.size[0] / 2;
+      return { points: pick.kind === "cap" ? ring(pick.side) : [...ring(1), ...ring(-1)], mid };
+    }
+    // 끌거나 입력할 수 있는 방향 (부품 좌표 0=X, 1=Y, 2=Z)
+    function subAxes(part, pick) {
+      if (pick.kind === "edge") return [0, 1, 2].filter((a) => a !== pick.axis);
+      if (pick.kind === "face") return [pick.axis];
+      const at = "xyz".indexOf(part.axis);
+      return pick.kind === "cap" ? [at] : [at === 0 ? 1 : 0];
+    }
+    // d (부품 좌표의 이동량) 만큼 모서리·면을 옮깁니다.
+    function moveSub(part, pick, d) {
+      if (pick.kind === "edge" || pick.kind === "face") {
+        const points = cornersOf(part);
+        for (const c of pick.corners) for (const a of subAxes(part, pick)) points[c][a] += d[a];
+        setCorners(part, points);
+      } else if (pick.kind === "cap") {
+        const at = "xyz".indexOf(part.axis), grow = Math.max(0.5 - part.size[2], d[at] * pick.side), move = [0, 0, 0];
+        move[at] = (pick.side * grow) / 2;
+        part.size[2] += grow;
+        const turned = turnPoint(move, part.tilt || 0);
+        part.center = part.center.map((v, a) => v + turned[a]);
+      } else {
+        const by = d[subAxes(part, pick)[0]] * 2, next = Math.max(0.5, part.size[0] + by);
+        if (part.type === "cone") part.size[1] = Math.max(0, part.size[1] + next - part.size[0]);
+        part.size[0] = next;
+      }
+    }
+    function placeSub() {
+      drawMark(marks.hover, null);
+      const part = sub && general?.parts[sub.part], mesh = part && meshOf(sub.part);
+      if (!mesh) return clearSub();
+      meshGroup.updateMatrixWorld(true);
+      const shape = subShape(part, mesh, sub);
+      drawMark(marks.selected, { points: shape.points }, 0xfde047);
+      if (drag) return;
+      handle.position.copy(mesh.localToWorld(new THREE.Vector3(...shape.mid)));
+      mesh.getWorldQuaternion(handle.quaternion);
+      const axes = subAxes(part, sub);
+      gizmo.showX = axes.includes(0); gizmo.showY = axes.includes(1); gizmo.showZ = axes.includes(2);
+      gizmo.attach(handle);
+    }
+    function clearSub() {
+      if (!sub) return;
+      sub = null;
+      gizmo.detach();
+      drawMark(marks.selected, null);
+      drawMark(marks.hover, null);
+    }
+    // 마우스에서 가장 가까운 (보이는) 선. segment 는 선 안의 몇 번째 토막인지, t 는 토막 안의 위치입니다.
+    function lineAt(part, mesh, mouse, box) {
+      const points = cornersOf(part).map((q) => mesh.localToWorld(new THREE.Vector3(...q)));
+      const screen = points.map((q) => { const v = q.clone().project(camera); return new THREE.Vector2(((v.x + 1) / 2) * box.width, ((1 - v.y) / 2) * box.height); });
+      let best = null;
+      for (const line of latticeLines(gridOf(part))) for (let segment = 0; segment + 1 < line.corners.length; segment++) {
+        const [p, q] = [line.corners[segment], line.corners[segment + 1]], a = screen[p], ab = screen[q].clone().sub(a);
+        const t = THREE.MathUtils.clamp(mouse.clone().sub(a).dot(ab) / (ab.lengthSq() || 1), 0, 1);
+        const distance = a.clone().addScaledVector(ab, t).distanceTo(mouse);
+        if (distance >= 9 || (best && distance > best.distance + 2)) continue;
+        const near = points[p].clone().lerp(points[q], t), depth = camera.position.distanceTo(near);
+        // 뒤에 가려진 선은 고르지 않습니다 (앞의 면이 골라지게).
+        const sight = new THREE.Raycaster(camera.position, near.clone().sub(camera.position).normalize()).intersectObject(mesh, false)[0];
+        if (!wireframe && sight && sight.distance < depth * 0.995) continue;
+        if (!best || distance < best.distance - 2 || depth < best.depth) best = { line, segment, t, distance, depth };
+      }
+      return best;
+    }
+    // 마우스 아래의 모서리, 없으면 면 (고른 부품에서만)
+    function subAt(i, clientX, clientY) {
+      const part = general.parts[i], mesh = meshOf(i);
+      if (!mesh || !(part.type === "box" || part.type === "hexa" || roundKind(part))) return null;
+      meshGroup.updateMatrixWorld(true);
+      const box = renderer.domElement.getBoundingClientRect(), mouse = new THREE.Vector2(clientX - box.left, clientY - box.top);
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2((mouse.x / box.width) * 2 - 1, -(mouse.y / box.height) * 2 + 1), camera);
+      const hit = ray.intersectObject(mesh, false)[0];
+      if (!roundKind(part)) {
+        const found = lineAt(part, mesh, mouse, box);
+        if (found) return { part: i, kind: "edge", axis: found.line.axis, corners: found.line.corners };
+      }
+      if (!hit) return null;
+      if (!roundKind(part)) {
+        const n = Math.floor(hit.faceIndex / 2);
+        // 반듯한 상자(BoxGeometry)는 면 순서가 +X,-X,+Y,-Y,+Z,-Z 입니다.
+        const quad = part.type === "hexa" ? mesh.geometry.userData.quads[n] : latticeQuads([2, 2, 2])[n];
+        return { part: i, kind: "face", ...quad };
+      }
+      const at = "xyz".indexOf(part.axis), normal = hit.face.normal.toArray();
+      return Math.abs(normal[at]) > 0.9 ? { part: i, kind: "cap", side: Math.sign(normal[at]) } : { part: i, kind: "side" };
+    }
+    // 다른 부품의 면이나 도면 치수 끝 가까이 가면 딱 붙입니다 (Alt 를 누르면 붙이지 않음).
+    function snapped(part, pick, d) {
+      if (altDown || Math.abs(part.tilt || 0) > 0.5) return { d, note: "" };
+      const reach = camera.position.distanceTo(handle.position) * Math.tan((camera.fov * Math.PI) / 360) * 2 * 9 / renderer.domElement.clientHeight;
+      const mid = subShape(part, meshOf(pick.part), pick).mid, out = [...d], notes = [];
+      for (const a of subAxes(part, pick)) {
+        const now = part.center[a] + mid[a], wanted = now + d[a];
+        const marks = general.parts.flatMap((other, i) => (i === pick.part ? [] : partExtent(other)[a].filter((_, n) => n !== 1)))
+          .concat((general.checks || []).filter((c) => c.axis === "xyz"[a]).flatMap((c) => [c.from, c.to]));
+        const near = marks.reduce((best, m) => (Math.abs(m - wanted) < Math.abs(best - wanted) ? m : best), Infinity);
+        if (Math.abs(near - wanted) <= reach && Math.abs(d[a]) > 0) { out[a] = near - now; notes.push(`${"XYZ"[a]} ${Math.round(near * 100) / 100} 에 붙음`); }
+      }
+      return { d: out, note: notes.join(", ") };
+    }
+    // ---- 선 추가: 누른 모서리에 직각으로 선을 넣습니다. 가까운 끝에서의 거리, 반대쪽 거리(다르면 대각선) ----
+    let cut = null; // { part } 모서리를 고르는 중, { part, axis, segment, end, across, face, side, near, far, same } 거리를 정하는 중
+    function cancelCut() {
+      if (!cut) return;
+      cut = null;
+      drawMark(marks.selected, null);
+    }
+    // 선이 새로 생긴 격자 (원래 부품은 그대로 두고 새 것을 돌려줍니다)
+    function withCut(part, c) {
+      const grid = [...gridOf(part)], points = cornersOf(part), next = [...grid];
+      next[c.axis] += 1;
+      const out = new Array(next[0] * next[1] * next[2]);
+      const spread = (at) => { // 선을 따라 가로지르는 방향의 위치 (0 = 누른 모서리 쪽, 1 = 반대쪽)
+        const low = points[latticeAt(grid, at.map((v, a) => (a === c.across ? 0 : v)))][c.across], high = points[latticeAt(grid, at.map((v, a) => (a === c.across ? grid[a] - 1 : v)))][c.across];
+        const f = (points[latticeAt(grid, at)][c.across] - low) / (high - low || 1);
+        return c.fromHigh ? 1 - f : f;
+      };
+      for (let i = 0; i < next[0]; i++) for (let j = 0; j < next[1]; j++) for (let k = 0; k < next[2]; k++) {
+        const at = [i, j, k], n = at[c.axis];
+        if (n !== c.segment + 1) {
+          const old = at.map((v, a) => (a === c.axis && v > c.segment + 1 ? v - 1 : v));
+          out[latticeAt(next, at)] = points[latticeAt(grid, old)];
+          continue;
+        }
+        const a0 = at.map((v, a) => (a === c.axis ? c.segment : v)), a1 = at.map((v, a) => (a === c.axis ? c.segment + 1 : v));
+        const p = points[latticeAt(grid, a0)], q = points[latticeAt(grid, a1)];
+        // 거리는 누른 모서리의 가까운 끝 높이에서 잽니다. 그래서 양쪽 값이 같으면 끝이 비스듬해도 선은 평평합니다.
+        const level = c.from + c.toward * (c.near + (c.far - c.near) * spread(a0));
+        const t = THREE.MathUtils.clamp((level - p[c.axis]) / (q[c.axis] - p[c.axis] || 1), 0.002, 0.998);
+        out[latticeAt(next, at)] = p.map((v, a) => v + (q[a] - v) * t);
+      }
+      const made = JSON.parse(JSON.stringify(part));
+      made.type = "hexa";
+      setCorners(made, out, next);
+      return made;
+    }
+    function previewCut() {
+      const part = general.parts[cut.part], mesh = meshOf(cut.part);
+      const made = withCut(part, cut), shift = made.center.map((v, a) => v - part.center[a]);
+      const back = turnPoint(shift, -(part.tilt || 0));
+      meshGroup.updateMatrixWorld(true);
+      const grid = made.grid, lines = latticeLines(grid).filter((l) => l.axis !== cut.axis && l.layer[cut.axis] === cut.segment + 1);
+      const world = (n) => mesh.localToWorld(new THREE.Vector3(...made.profile[n].map((v, a) => v + back[a])));
+      drawMark(marks.selected, { points: lines.flatMap((l) => l.corners.slice(1).flatMap((c, i) => [world(l.corners[i]), world(c)])) }, 0x22c55e);
+    }
+    // 누른 모서리와 위치로 선의 방향과 처음 거리를 정합니다.
+    function startCut(i, clientX, clientY) {
+      const part = general.parts[i], mesh = meshOf(i);
+      meshGroup.updateMatrixWorld(true);
+      const box = renderer.domElement.getBoundingClientRect(), mouse = new THREE.Vector2(clientX - box.left, clientY - box.top);
+      const found = lineAt(part, mesh, mouse, box);
+      if (!found) return false;
+      const { line, segment, t } = found, axis = line.axis, grid = gridOf(part), points = cornersOf(part);
+      // 이 모서리에 붙은 면 중 화면을 더 바라보는 면에 선이 보입니다.
+      const sides = [0, 1, 2].filter((a) => a !== axis).filter((a) => line.layer[a] === 0 || line.layer[a] === grid[a] - 1);
+      const eye = camera.position.clone().sub(mesh.localToWorld(new THREE.Vector3(...points[line.corners[segment]]))).normalize(), turn = mesh.getWorldQuaternion(new THREE.Quaternion());
+      const facing = (a) => new THREE.Vector3(...[0, 1, 2].map((n) => (n === a ? (line.layer[a] ? 1 : -1) : 0))).applyQuaternion(turn).dot(eye);
+      const face = sides.sort((p, q) => facing(q) - facing(p))[0], across = 3 - axis - face;
+      const p = points[line.corners[segment]], q = points[line.corners[segment + 1]], length = Math.abs(q[axis] - p[axis]);
+      const end = t > 0.5 ? 1 : 0;
+      let near = Math.round((end ? 1 - t : t) * length);
+      // 다른 부품의 면이나 도면 치수 끝이 가까우면 그 위치로 맞춥니다.
+      if (Math.abs(part.tilt || 0) < 0.5) {
+        const base = part.center[axis] + (end ? q[axis] : p[axis]), toward = Math.sign(end ? p[axis] - q[axis] : q[axis] - p[axis]) || 1;
+        const reach = camera.position.distanceTo(mesh.position) * 0.012;
+        const marksNow = general.parts.flatMap((other, n) => (n === i ? [] : partExtent(other)[axis].filter((_, m) => m !== 1)))
+          .concat((general.checks || []).filter((c) => c.axis === "xyz"[axis]).flatMap((c) => [c.from, c.to]));
+        const wanted = base + toward * near, hit = marksNow.reduce((best, m) => (Math.abs(m - wanted) < Math.abs(best - wanted) ? m : best), Infinity);
+        if (Math.abs(hit - wanted) <= reach && (hit - base) * toward > 0) near = Math.round(Math.abs(hit - base) * 100) / 100;
+      }
+      near = Math.max(1, near);
+      cut = { part: i, axis, segment, from: end ? q[axis] : p[axis], toward: Math.sign(end ? p[axis] - q[axis] : q[axis] - p[axis]) || 1, across, fromHigh: line.layer[across] > 0, face, side: line.layer[face], near, far: near, same: true, length: Math.round(length * 100) / 100 };
+      previewCut();
+      return true;
+    }
+    function finishCut() {
+      if (!cut || cut.axis === undefined) return;
+      const c = cut, part = general.parts[c.part];
+      remember();
+      general.parts[c.part] = withCut(part, c);
+      cancelCut();
+      applyEdit();
+      // 새 선을 바로 골라 끌 수 있게 합니다.
+      const made = general.parts[c.part];
+      const line = latticeLines(made.grid).find((l) => l.axis === c.across && l.layer[c.axis] === c.segment + 1 && l.layer[c.face] === c.side);
+      if (line) { sub = { part: c.part, kind: "edge", axis: line.axis, corners: line.corners }; placeSub(); fillPartBox(); }
+    }
+    // 원통·원뿔은 선을 넣는 대신 두 토막으로 나눕니다.
+    function splitRound(i, along) {
+      const part = general.parts[i], length = part.size[2], at = "xyz".indexOf(part.axis);
+      if (!(along > 0 && along < length)) return;
+      remember();
+      const piece = (from, to, name) => {
+        const next = JSON.parse(JSON.stringify(part)), move = [0, 0, 0];
+        move[at] = (from + to) / 2 - length / 2;
+        next.center = part.center.map((v, a) => v + turnPoint(move, part.tilt || 0)[a]);
+        next.size[2] = to - from;
+        if (part.type === "cone") {
+          const d = (x) => part.size[0] + ((part.size[1] - part.size[0]) * x) / length;
+          next.size[0] = d(from);
+          next.size[1] = d(to);
+        }
+        next.name = name.slice(0, 40);
+        return next;
+      };
+      general.parts.splice(i, 1, piece(0, along, part.name), piece(along, length, `${part.name} 2`));
+      clearSub();
+      applyEdit();
+    }
+    // 고른 선이 넣은 선이면 지웁니다.
+    function addedLayer(part, pick) {
+      if (part.type !== "hexa" || pick.kind !== "edge") return null;
+      const line = latticeLines(part.grid).find((l) => l.axis === pick.axis && l.corners.join() === pick.corners.join());
+      const axis = line && [0, 1, 2].find((a) => a !== pick.axis && line.layer[a] > 0 && line.layer[a] < part.grid[a] - 1);
+      return axis === undefined || !line ? null : { axis, layer: line.layer[axis] };
+    }
+    function removeLine() {
+      const part = general.parts[sub.part], found = addedLayer(part, sub);
+      if (!found) return;
+      remember();
+      const points = cornersOf(part), grid = part.grid, next = [...grid];
+      next[found.axis] -= 1;
+      const out = [];
+      for (let k = 0; k < next[2]; k++) for (let j = 0; j < next[1]; j++) for (let i = 0; i < next[0]; i++) {
+        const old = [i, j, k].map((v, a) => (a === found.axis && v >= found.layer ? v + 1 : v));
+        out[latticeAt(next, [i, j, k])] = points[latticeAt(grid, old)];
+      }
+      clearSub();
+      setCorners(part, out, next);
+      applyEdit();
+    }
+    // 비스듬해진 면이나 선을 가장 바깥 높이에 맞춰 평평하게 만듭니다. 선을 고른 경우에는 그 선이 놓인 면 전체를 맞춥니다.
+    function slopes(part, pick) {
+      const points = cornersOf(part);
+      return [0, 1, 2].filter((b) => (pick.kind === "face" ? b === pick.axis : b !== pick.axis) &&
+        Math.max(...pick.corners.map((c) => points[c][b])) - Math.min(...pick.corners.map((c) => points[c][b])) > 0.01);
+    }
+    function flatten() {
+      const part = general.parts[sub.part], points = cornersOf(part), grid = gridOf(part), pick = sub;
+      remember();
+      for (const b of slopes(part, pick)) {
+        let group = pick.corners, side = pick.side;
+        if (pick.kind === "edge") {
+          const at = (n) => [n % grid[0], Math.floor(n / grid[0]) % grid[1], Math.floor(n / grid[0] / grid[1])];
+          group = points.map((_, n) => n).filter((n) => at(n)[b] === at(pick.corners[0])[b]);
+          side = group.reduce((sum, n) => sum + points[n][b], 0) >= 0 ? 1 : -1;
+        }
+        const level = side * Math.max(...group.map((c) => side * points[c][b]));
+        for (const c of group) points[c][b] = level;
+      }
+      clearSub();
+      setCorners(part, points);
+      applyEdit();
+      if (part.type === "hexa") { sub = pick; placeSub(); }
+      fillPartBox();
+    }
+    // 선 추가 칸
+    function cutFields(part) {
+      const row = document.createElement("div");
+      row.className = "space-y-1 rounded-lg bg-black/5 p-1.5";
+      const title = document.createElement("p");
+      title.className = "text-[10px] font-semibold text-[#1d1d1f]";
+      const button = (text, run, style = "") => {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.textContent = text;
+        el.className = "rounded-lg border border-black/10 bg-white px-2 py-1 hover:bg-black/5 " + style;
+        el.addEventListener("click", run);
+        return el;
+      };
+      const stop = () => { cancelCut(); fillPartBox(); };
+      const input = (name, value, change, enter) => {
+        const label = document.createElement("label");
+        label.className = "flex flex-col gap-0.5 text-[10px] text-[#6e6e73]";
+        const el = document.createElement("input");
+        el.type = "number";
+        el.value = value;
+        el.className = "w-full rounded-lg border border-black/15 px-1.5 py-1 font-mono text-[11px] text-[#1d1d1f]";
+        el.addEventListener("input", () => change(Number(el.value)));
+        el.addEventListener("keydown", (e) => { if (e.key === "Enter") enter(); else if (e.key === "Escape") stop(); });
+        label.append(name, el);
+        return label;
+      };
+      row.append(title);
+      if (roundKind(part)) {
+        let along = Math.round(part.size[2] / 2);
+        const run = () => { cut = null; splitRound(Number(edgeBox.dataset.part), along); };
+        title.textContent = `아래(시작) 끝에서 몇 mm에서 나눌까요? (길이 ${Math.round(part.size[2] * 100) / 100})`;
+        row.append(input("거리 (mm)", along, (v) => (along = v), run), button("나누기", run, "mr-1"), button("취소", stop));
+      } else if (cut.axis === undefined) {
+        title.textContent = "선을 넣을 모서리를 클릭하세요. 선은 그 모서리에 직각으로 생깁니다.";
+        row.append(button("취소", stop));
+      } else {
+        title.textContent = `가까운 끝에서의 거리 (모서리 길이 ${cut.length})`;
+        const fields = document.createElement("div");
+        fields.className = "grid grid-cols-2 gap-1";
+        const near = input("거리 (mm)", cut.near, (v) => {
+          cut.near = v;
+          if (cut.same) { cut.far = v; far.querySelector("input").value = v; }
+          previewCut();
+        }, finishCut);
+        const far = input("반대쪽 (다르면 대각선)", cut.far, (v) => { cut.same = false; cut.far = v; previewCut(); }, finishCut);
+        fields.append(near, far);
+        row.append(fields, button("확인", finishCut, "mr-1"), button("취소", stop));
+        queueMicrotask(() => near.querySelector("input").select());
+      }
+      return row;
+    }
+    function subFields(part, number) {
+      const row = document.createElement("div");
+      row.className = "space-y-1 rounded-lg bg-black/5 p-1.5";
+      const title = document.createElement("p");
+      title.className = "text-[10px] font-semibold text-[#1d1d1f]";
+      title.textContent = !sub || sub.part !== Number(edgeBox.dataset.part)
+        ? (part.type === "box" || part.type === "hexa" || roundKind(part) ? "모서리나 면을 한 번 더 클릭하면 끌어서 바꿉니다. Alt를 누른 채 끌면 붙지 않습니다." : "")
+        : { edge: "선택한 모서리 이동 (mm)", face: "선택한 면 밀기 (mm, + 바깥)", cap: "끝면 밀기 (mm, + 바깥)", side: "옆면 밀기 (mm, + 바깥)" }[sub.kind];
+      row.append(title);
+      if (!sub || sub.part !== Number(edgeBox.dataset.part)) return row;
+      const fields = document.createElement("div");
+      fields.className = "grid grid-cols-2 gap-1";
+      const outward = sub.kind === "face" || sub.kind === "cap" ? sub.side : 1;
+      fields.append(...subAxes(part, sub).map((a) => number(sub.kind === "edge" ? "XYZ"[a] : "이동량", 0, (v) => {
+        const d = [0, 0, 0];
+        d[a] = v * outward;
+        moveSub(part, sub, d);
+        queueMicrotask(fillPartBox);
+      })));
+      const note = document.createElement("p");
+      note.id = "snapNote";
+      note.className = "text-[10px] text-[#0071e3] empty:hidden";
+      row.append(fields, note);
+      const extras = [];
+      if ((sub.kind === "edge" || sub.kind === "face") && slopes(part, sub).length) extras.push(["평평하게", flatten]);
+      if (addedLayer(part, sub)) extras.push(["이 선 지우기", removeLine]);
+      for (const extra of extras) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = extra[0];
+        button.className = "w-full rounded-lg border border-black/10 bg-white px-2 py-1 hover:bg-black/5";
+        button.addEventListener("click", extra[1]);
+        row.append(button);
+      }
+      return row;
+    }
+    gizmo.addEventListener("dragging-changed", ({ value }) => {
+      controls.enabled = !value;
+      if (value && sub) {
+        remember();
+        dragLift = meshGroup.position.y; // 끄는 동안에는 바닥 높이를 고정합니다.
+        drag = { start: handle.position.clone(), base: JSON.stringify(general.parts[sub.part]) };
+      } else if (drag) {
+        drag = dragLift = null;
+        applyEdit();
+      }
+    });
+    gizmo.addEventListener("objectChange", () => {
+      if (!drag || !sub) return;
+      const moved = handle.position.clone().sub(drag.start).applyQuaternion(handle.quaternion.clone().invert()).toArray();
+      const part = JSON.parse(drag.base);
+      general.parts[sub.part] = part;
+      rebuildGeneral();
+      meshGroup.updateMatrixWorld(true);
+      const { d, note } = snapped(part, sub, moved);
+      moveSub(part, sub, d);
+      rebuildGeneral();
+      placeSub();
+      const text = document.getElementById("snapNote");
+      if (text) text.textContent = note;
+    });
+    for (const type of ["keydown", "keyup"]) window.addEventListener(type, (e) => { altDown = e.altKey; });
+
     let pressed = null;
-    renderer.domElement.addEventListener("pointerdown", (e) => { pressed = [e.clientX, e.clientY]; });
+    renderer.domElement.addEventListener("pointerdown", (e) => { pressed = [e.clientX, e.clientY]; gizmoDown = !!(sub && gizmo.axis); });
     renderer.domElement.addEventListener("pointermove", (e) => {
       if (e.buttons) return;
+      if (editing()) {
+        const picked = edgeBox.dataset.part === undefined ? -1 : Number(edgeBox.dataset.part);
+        const over = picked >= 0 && partAt(e.clientX, e.clientY) === picked ? subAt(picked, e.clientX, e.clientY) : null;
+        drawMark(marks.hover, over && !(sub && gizmo.axis) ? { points: subShape(general.parts[picked], meshOf(picked), over).points } : null, 0xffffff);
+        renderer.domElement.style.cursor = partAt(e.clientX, e.clientY) < 0 ? "" : "pointer";
+        return;
+      }
       const edge = edgeAt(e.clientX, e.clientY);
       renderer.domElement.style.cursor = edge ? "pointer" : "";
       if ((edge?.id || null) === hoverEdge) return;
@@ -2557,6 +3931,18 @@ Rules:
     renderer.domElement.addEventListener("pointerup", (e) => {
       // 돌리기 위한 끌기는 선택이 아닙니다.
       if (e.button !== 0 || !pressed || Math.hypot(e.clientX - pressed[0], e.clientY - pressed[1]) > 4) return;
+      if (editing()) {
+        if (gizmoDown) return;
+        const i = partAt(e.clientX, e.clientY), open = edgeBox.dataset.part === undefined ? -1 : Number(edgeBox.dataset.part);
+        if (cut && cut.part === open && !roundKind(general.parts[open])) { // 선을 넣을 모서리를 고르는 중
+          if (startCut(open, e.clientX, e.clientY)) return fillPartBox();
+          if (i === open) return;
+        }
+        // 고른 부품을 한 번 더 누르면 그 모서리나 면을 고릅니다. 선 근처는 부품을 살짝 벗어나 눌러도 됩니다.
+        const found = open >= 0 && (i === open || i < 0) ? subAt(open, e.clientX, e.clientY) : null;
+        if (found) { clearSub(); sub = found; placeSub(); return fillPartBox(); }
+        return i < 0 ? closePart() : openPart(i, e.clientX, e.clientY);
+      }
       const edge = edgeAt(e.clientX, e.clientY);
       if (edge) {
         selectedEdge = edge.id;
@@ -3476,6 +4862,7 @@ Rules:
     }
 
     document.getElementById("libSaveBtn").addEventListener("click", () => {
+      closePart(); // 미리보기 그림에 선택 표시가 들어가지 않게
       libList.classList.add("hidden");
       const kind = currentKind();
       libStatus.textContent = kind ? "" : "저장할 형상이 없습니다.";
@@ -3827,7 +5214,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-27 버터플라이 틀
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 선 추가
   </footer>
 </body>
 </html>
