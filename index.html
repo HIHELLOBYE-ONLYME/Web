@@ -2624,6 +2624,13 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         return center.map((v, i) => [Math.min(...points.map((q) => q[i])), v, Math.max(...points.map((q) => q[i]))]);
       }
       const at = "xyz".indexOf(axis);
+      if ((type === "extrude" || type === "revolve") && profile?.length) {
+        const uv = [[1, 2], [0, 2], [0, 1]][at];
+        const reach = type === "revolve" ? Math.max(...profile.map((q) => q[0])) : 0;
+        const along = (values, i) => [center[i] + Math.min(...values), center[i], center[i] + Math.max(...values)];
+        return [0, 1, 2].map((i) => (i === at ? (type === "extrude" ? [center[i] - c / 2, center[i], center[i] + c / 2] : along(profile.map((q) => q[1]), i))
+          : type === "revolve" ? [center[i] - reach, center[i], center[i] + reach] : along(profile.map((q) => q[uv.indexOf(i)]), i)));
+      }
       const half = [0, 1, 2].map((i) => {
         if (type === "box") return [a, b, c][i] / 2;
         if (type === "sphere") return a / 2;
@@ -2660,6 +2667,117 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         if (why) failed.push({ letter: check.letter, why }); else ok.push(check.letter);
       }
       return { ok, failed, unchecked: dimensions.map((d) => d.letter).filter((letter) => !done.has(letter)) };
+    }
+
+    // ---- 도면에 적힌 치수는 형상에서 정확히 그 값이어야 합니다 ----
+    // 각 치수의 두 끝을 도면 값만큼 벌려 놓고, 그 끝에 있는 모든 면을 함께 옮깁니다 (맞닿은 부품은 계속 맞닿습니다).
+    // 0(중심선)에서 가까운 쪽을 고정하고, 가운데 대칭 치수는 양쪽으로 나눕니다. reach: 이만큼 벗어난 면까지 끌어옵니다.
+    function exactDimensions(parts, dimensions, checks, reach = 0) {
+      const moves = [0, 1, 2].map(() => []);
+      for (const i of [0, 1, 2]) {
+        const nodes = [], ties = [];
+        const node = (v) => nodes.find((n) => Math.abs(n.old - v) <= 0.6) || (nodes.push({ old: v, now: null }), nodes[nodes.length - 1]);
+        for (const c of checks) {
+          if ("xyz".indexOf(c.axis) !== i) continue;
+          const stated = dimensions.find((d) => d.letter === c.letter && d.value > 0), value = stated?.value || Math.abs(c.value ?? c.to - c.from);
+          const [from, to] = c.from <= c.to ? [c.from, c.to] : [c.to, c.from];
+          // 끝을 잘못 짚은 치수(값과 크게 다른 연결)는 형상을 망치지 않게 건드리지 않습니다.
+          if (!(value > 0) || Math.abs(to - from - value) > Math.max(1, value * 0.02, reach * 2)) continue;
+          ties.push({ c, a: node(from), b: node(to), value });
+        }
+        const zero = nodes.find((n) => Math.abs(n.old) <= 0.6);
+        if (zero) zero.now = 0;
+        const spread = () => {
+          for (let again = true; again;) {
+            again = false;
+            for (const t of ties) {
+              if (t.a.now !== null && t.b.now === null) { t.b.now = t.a.now + t.value; again = true; }
+              else if (t.b.now !== null && t.a.now === null) { t.a.now = t.b.now - t.value; again = true; }
+            }
+          }
+        };
+        for (const t of ties) if (Math.abs(t.a.old + t.b.old) <= Math.max(1, t.value * 0.02) && t.a.now === null && t.b.now === null) { t.a.now = -t.value / 2; t.b.now = t.value / 2; }
+        spread();
+        for (const t of [...ties].sort((p, q) => Math.min(Math.abs(p.a.old), Math.abs(p.b.old)) - Math.min(Math.abs(q.a.old), Math.abs(q.b.old))))
+          if (t.a.now === null && t.b.now === null) { if (Math.abs(t.a.old) <= Math.abs(t.b.old)) t.a.now = t.a.old; else t.b.now = t.b.old; spread(); }
+        for (const t of ties) { t.c.from = Math.round(t.a.now * 100) / 100; t.c.to = Math.round(t.b.now * 100) / 100; t.c.value = t.value; }
+        moves[i] = nodes.map((n) => ({ old: n.old, now: Math.round(n.now * 100) / 100, tol: Math.max(0.6, Math.abs(n.old) * 0.005, reach) }));
+      }
+      // 모든 면의 옮길 곳을 옮기기 전 위치로 먼저 정합니다.
+      const before = parts.map((p) => partExtent(p));
+      parts.forEach((part, k) => {
+        for (const i of [0, 1, 2]) {
+          const [low, mid, high] = before[k][i];
+          const to = (v) => {
+            let best = null;
+            for (const m of moves[i]) if (Math.abs(v - m.old) <= m.tol && (!best || Math.abs(v - m.old) < Math.abs(v - best.old))) best = m;
+            return best ? best.now : null;
+          };
+          let a = to(low), b = to(high);
+          if (a === null && b === null) { const m = to(mid); if (m !== null) part.center[i] += m - mid; continue; }
+          a ??= low; b ??= high;
+          if (Math.abs(a - low) < 0.005 && Math.abs(b - high) < 0.005) continue;
+          if (!(b > a) || !(high > low) || (part.tilt && part.type !== "sphere")) { part.center[i] += (a - low + b - high) / 2; continue; }
+          const ratio = (b - a) / (high - low), move = (v) => a + (v - low) * ratio;
+          const center = move(part.center[i]), shift = (v) => move(part.center[i] + v) - center;
+          const at = "xyz".indexOf(part.axis);
+          if (part.type === "hexa") part.profile = part.profile.map((q) => q.map((v, n) => (n === i ? shift(v) : v)));
+          else if (part.type === "extrude" && part.profile?.length) {
+            const u = [[1, 2], [0, 2], [0, 1]][at].indexOf(i);
+            if (i === at) part.size = [part.size[0], part.size[1], b - a];
+            else part.profile = part.profile.map((q) => q.map((v, n) => (n === u ? shift(v) : v)));
+          } else if (part.type === "revolve" && part.profile?.length)
+            part.profile = part.profile.map(([r, h]) => (i === at ? [r, shift(h)] : [r * ratio, h]));
+          else if (part.type === "loft") continue;
+          else if (part.type === "box") part.size = part.size.map((v, n) => (n === i ? b - a : v));
+          else if (part.type === "sphere") part.size = [b - a, part.size[1], part.size[2]];
+          else if (part.type === "torus") part.size = i === at ? [part.size[0], b - a, part.size[2]] : [b - a, part.size[1], part.size[2]];
+          else if (i === at) part.size = [part.size[0], part.size[1], b - a];
+          else part.size = [b - a, part.type === "cone" ? part.size[1] * ratio : part.size[1], part.size[2]];
+          part.center[i] = center;
+        }
+      });
+    }
+    // 파라미터 이름: 어느 부위의 어떤 치수인지 누구나 알 수 있게 (예: BODY LEN, FLANGE OD).
+    const LABEL_WORDS = [["모터", "MOTOR"], ["핸들", "HANDWHEEL"], ["손잡이", "GRIP"], ["레버", "LEVER"], ["구동", "ACTUATOR"], ["액추", "ACTUATOR"], ["포지셔너", "POSITIONER"], ["레귤", "REGULATOR"], ["게이지", "GAUGE"], ["기어", "GEARBOX"],
+      ["요크", "YOKE"], ["다이어프램", "DIAPHRAGM"], ["플랜지", "FLANGE"], ["페룰", "FERRULE"], ["보닛", "BONNET"], ["글랜드", "GLAND"], ["패킹", "GLAND"], ["덮개", "COVER"], ["커버", "COVER"], ["캡", "CAP"], ["몸통", "BODY"], ["몸체", "BODY"], ["밸브", "BODY"],
+      ["스템", "STEM"], ["축", "SHAFT"], ["포트", "PORT"], ["접속", "PORT"], ["보스", "BOSS"], ["목", "NECK"], ["실린더", "CYLINDER"], ["원통", "TUBE"], ["하우징", "HOUSING"], ["받침", "BASE"], ["러그", "LUG"], ["디스크", "DISC"], ["봉", "ROD"], ["판", "PLATE"], ["상자", "BOX"], ["박스", "BOX"]];
+    function partWord(p) {
+      const side = [["왼", "LEFT"], ["좌", "LEFT"], ["오른", "RIGHT"], ["우측", "RIGHT"], ["상부", "UPPER"], ["상단", "UPPER"], ["하부", "LOWER"], ["하단", "LOWER"]].find(([k]) => p.name.includes(k))?.[1];
+      const found = LABEL_WORDS.find(([k]) => p.name.includes(k))?.[1];
+      let word = found || asciiText(p.name).toUpperCase().replace(/[^A-Z ]+/g, " ").trim() || "PART";
+      if (found && found !== "BOX" && /상자|박스/.test(p.name)) word += " BOX";
+      return side ? `${side} ${word}` : word;
+    }
+    function dimensionLabel(d, checks, parts) {
+      const clean = (t) => asciiText(t).toUpperCase().replace(/[^A-Z0-9 .()\/-]+/g, " ").replace(/\s+/g, " ").trim();
+      let label = /[A-Z]{2}/.test(clean(d.label)) ? clean(d.label) : "";
+      const c = checks.find((k) => k.letter === d.letter);
+      if (!label && c) {
+        const i = "xyz".indexOf(c.axis), [lo, hi] = [c.from, c.to].sort((a, b) => a - b);
+        const extents = parts.map((p) => partExtent(p)[i]);
+        const volume = (p) => partExtent(p).reduce((n, [a, , b]) => n * Math.max(1, b - a), 1);
+        const biggest = (test) => parts.filter((p, k) => test(extents[k])).sort((a, b) => volume(b) - volume(a))[0];
+        const near = (a, b) => Math.abs(a - b) <= 0.6;
+        const whole = near(lo, Math.min(...extents.map((e) => e[0]))) && near(hi, Math.max(...extents.map((e) => e[2])));
+        const own = biggest((e) => near(e[0], lo) && near(e[2], hi));
+        const low = biggest((e) => e.some((v) => near(v, lo))), high = biggest((e) => e.some((v) => near(v, hi)));
+        const size = ["LEN", "DEPTH", "HEIGHT"][i];
+        if (i === 0 && low && high && /FLANGE|FERRULE/.test(partWord(low)) && /FLANGE|FERRULE/.test(partWord(high)) && Math.abs(lo + hi) <= 1) label = "FACE TO FACE";
+        else if (own) {
+          const round = !["box", "hexa", "extrude"].includes(own.type);
+          label = `${partWord(own)} ${round ? (i === "xyz".indexOf(own.axis) ? (i === 2 ? "HEIGHT" : "LEN") : "OD") : ["WIDTH", "DEPTH", "HEIGHT"][i]}`;
+        } else if (whole) label = i === 0 ? "FACE TO FACE" : `OVERALL ${size}`;
+        else if ((near(lo, 0) || near(hi, 0)) && (near(lo, 0) ? high : low)) {
+          const other = near(lo, 0) ? high : low, end = i === 0 ? "END" : i === 1 ? (near(lo, 0) ? "BACK" : "FRONT") : near(lo, 0) ? "TOP" : "BOTTOM";
+          label = `CL TO ${partWord(other)} ${end}`;
+        } else if (low && high) label = partWord(low) === partWord(high) ? `${partWord(low)} ${size}` : `${partWord(low)} TO ${partWord(high)} ${size}`;
+      }
+      label ||= clean(d.meaning) || (c ? ["WIDTH", "DEPTH", "HEIGHT"]["xyz".indexOf(c.axis)] : "DIMENSION");
+      // 도면 기호가 있으면 붙입니다 (숫자만인 값은 기호가 아닙니다).
+      const mark = asciiText(d.letter).replace(/\(|\)/g, " ").replace(/\b\d+(\.\d+)?\b/g, " ").trim().replace(/\s+/g, " ");
+      if (/^MAX\.?$/i.test(mark)) return `MAX ${label}`;
+      return mark && /[A-Za-z]/.test(mark) && !label.split(" ").includes(mark.toUpperCase()) ? `${label} (${mark.toUpperCase()})` : label;
     }
 
     // ---- 치수선 기준 읽기: 좌표는 도면 선에서, "어느 치수가 어디부터 어디까지인지"는 Claude 가 정합니다 (사용자 승인 2026-12-28) ----
@@ -2720,7 +2838,25 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         g.fillStyle = "#fff"; g.fillRect(x, y, g.measureText(label).width + 4, 15);
         g.fillStyle = "#c00"; g.fillText(label, x + 2, y + 1);
       }
-      return { sheet, spans: moved, centres, map: { zoom: (near.zoom * scale) / wide.zoom, x: at(0, 0), y: at(0, 1) } };
+      // 치수선 위에 적힌 숫자: 읽은 치수 목록에 빠진 것이 없는지 대조합니다.
+      const words = [];
+      if (pdfDoc) {
+        const page = await pdfDoc.getPage(Number(pageSelect.value) || 1);
+        const base = page.getViewport({ scale: 1 }), view = page.getViewport({ scale: 2400 / Math.max(base.width, base.height) });
+        for (const item of (await page.getTextContent()).items) {
+          const found = item.str.trim().match(/^(?:MAX\.?\s*|MIN\.?\s*|\([A-Z]\)\s*|[ØøΦφR]\s*)?(\d{2,5}(?:\.\d+)?)$/i);
+          if (!found) continue;
+          const angle = Math.atan2(item.transform[1], item.transform[0]);
+          const [x, y] = view.convertToViewportPoint(item.transform[4] + (Math.cos(angle) * item.width) / 2, item.transform[5] + (Math.sin(angle) * item.width) / 2);
+          const px = at((x - region[0]) * wide.zoom, 0), py = at((y - region[1]) * wide.zoom, 1);
+          const onLine = moved.some((s) => {
+            const [along, off] = s.axis === "x" ? [px, py] : [py, px];
+            return along > s.from + 4 && along < s.to - 4 && Math.abs(off - s.at) < 26;
+          });
+          if (onLine) words.push(Number(found[1]));
+        }
+      }
+      return { sheet, words: [...new Set(words)], spans: moved, centres, map: { zoom: (near.zoom * scale) / wide.zoom, x: at(0, 0), y: at(0, 1) } };
     }
     // 치수 끝 위치(px)에서는 표의 값이 정확히 맞고, 그 사이는 비례로 옮기는 px → mm 변환
     function pixelMap(links, k, origin) {
@@ -3005,7 +3141,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       const schema = object({
         equipment: text, size_used: text,
         origin: object({ front_x: number, base_z: number, side_x: number, side_front: { type: "string", enum: ["left", "right"] } }),
-        dimensions: list(object({ letter: text, value: number, meaning: text, direction: { type: "string", enum: ["x", "y", "z", "none"] }, span: number, ends: list(number) })),
+        dimensions: list(object({ letter: text, value: number, meaning: text, label: text, direction: { type: "string", enum: ["x", "y", "z", "none"] }, span: number, ends: list(number) })),
         parts: list(object({ name: text, type: { type: "string", enum: ["box", "cylinder", "cone", "dish", "torus"] }, axis: { type: "string", enum: ["x", "y", "z"] }, rect: list(number), depth: list(number), taper: list(number), tilt: number })),
         table: object({ letters: list(text), rows: list(object({ size: text, dn: number, weight: number, values: list(number) })) }),
         note: text
@@ -3022,7 +3158,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         marked.spans.map((s) => `#${s.id} ${s.axis} ${s.from}..${s.to} at ${s.at}`).join("\n") + "\n" +
         "1. Front view = the view that shows the pipe or the longest face from the side. origin.front_x = pixel x of the main vertical axis in it; origin.base_z = pixel y of the pipe or flange centre line, or of the bottom if there is none. " +
         "If there is a side view, origin.side_x = pixel x of the same vertical axis in it and side_front = which side of that view faces the viewer of the front view; otherwise side_x = -1 and side_front = left.\n" +
-        "2. dimensions: every dimension on the drawing or in its table, value in mm copied exactly. " + (hint ? `Use the table row for size "${hint}". ` : "If the table has several sizes, use the first data row. ") +
+        "2. dimensions: every dimension on the drawing or in its table, value in mm copied exactly; label = short English capitals saying which part and which size it is (BODY LEN, FLANGE OD, MOTOR BOX LEN, CL TO HANDWHEEL TOP). " + (hint ? `Use the table row for size "${hint}". ` : "If the table has several sizes, use the first data row. ") +
         "A merged table cell applies to every row it spans. A dash means it does not exist. If there are drawings of several variants, model the one whose table you use. Say which row in size_used. " +
         "direction: x = horizontal in the front view, z = vertical, y = horizontal in the side view (depth). span = the #n of its line. If the line is visible but not numbered, span = -1 and ends = its two pixel ends along that direction; otherwise ends = []. " +
         "Use direction none for what the shape cannot show (bolt circles, bolt holes, counts, threads, weights, a part that is not drawn). If the same letter is drawn twice (horizontal and vertical), list it twice.\n" +
@@ -3084,7 +3220,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         const axis = { type: "string", enum: ["x", "y", "z"] };
         const schema = object({
           equipment: text, size_used: text,
-          dimensions: list(object({ letter: text, value: number, meaning: text })),
+          dimensions: list(object({ letter: text, value: number, meaning: text, label: text })),
           parts: list(object({ name: text, type: { type: "string", enum: ["box", "cylinder", "cone", "dish", "torus"] }, axis, center: list(number), size: list(number), tilt: number })),
           checks: list(object({ letter: text, value: number, axis, from: number, to: number })),
           note: text
@@ -3100,6 +3236,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           "Steps:\n1. Identify the equipment type and what each view shows.\n" +
           "2. List every dimension written on the drawing or in its table, in mm. " + (hint ? `Use the table row for size "${hint}". ` : "If the table has several sizes, use the first data row. ") +
           "Copy written values exactly; never estimate a value that is written. Say which row in size_used.\n" +
+          "label: short English capitals saying which part and which size it is, like BODY LEN, FLANGE OD, MOTOR BOX LEN, CL TO HANDWHEEL TOP.\n" +
           "A merged table cell applies to every row it spans, even though its text appears on only one line of the PDF text; check the picture for cell borders. A dash means the part or dimension does not exist for that size. " +
           "If the drawing gives only letters and no values anywhere, say so in note, keep the proportions of the drawing and return no checks.\n" +
           "If there are several drawings for variants (screw, clamp, flange type; with or without handwheel or positioner), build the one whose table you use and say which.\n" +
@@ -3136,7 +3273,9 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
             if (d.direction !== "none" && d.value > 0 && check.unchecked.includes(d.letter) && !check.failed.some((f) => f.letter === d.letter))
               check.failed.push({ letter: d.letter, why: `the ${d.value} mm value does not fit the dimension line or ends you gave (check span, ends and direction, and put part edges on the end pixels)` });
           if (byLines) check.unchecked = check.unchecked.filter((letter) => !check.failed.some((f) => f.letter === letter));
-          return { data, parts, checks, check, toPx: read.toPx };
+          const missed = (byLines ? marked.words : []).filter((v) => !data.dimensions.some((d) => Math.abs(d.value - v) < 0.5));
+          for (const v of missed) check.failed.push({ letter: String(v), why: `the number ${v} is written on a dimension line of the drawing but is not in your dimensions list` });
+          return { data, parts, checks, check, missed, toPx: read.toPx };
         };
         const first = byLines ? byLines.prompt + (viewText ? "\n" + viewText + "The pixel positions you answer are still those of Image 1." : "") : prompt;
         let best = await read(first);
@@ -3170,9 +3309,10 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           if (running.signal.aborted) throw err;
           console.warn(err);
         }
-        const { data, parts, checks, check } = best;
+        const { data, parts, checks } = best;
+        exactDimensions(parts, data.dimensions, checks, 3); // 도면 치수는 값 그대로
         clearResult();
-        general = { views: `${data.equipment} · ${data.size_used} · ${data.note}`, parts, dimensions: data.dimensions, checks, table: data.table, equipment: data.equipment, sizeUsed: data.size_used };
+        general = { views: `${data.equipment} · ${data.size_used} · ${data.note}`, parts, dimensions: data.dimensions, checks, missed: best.missed, table: data.table, equipment: data.equipment, sizeUsed: data.size_used };
         shapeSel.value = "general";
         buildMesh();
         frameGeneral();
@@ -3953,10 +4093,14 @@ Rules:
         if (p.type === "revolve" || p.type === "loft") {
           const rows = p.type === "loft" ? p.profile.map(([h, a, b = a]) => [h, (a + b) / 2]) : p.profile.map(([r, h]) => [h, r]);
           const levels = [...new Set(rows.map(([h]) => h))].sort((a, b) => a - b);
-          const radius = (h) => Math.max(...rows.filter((r) => r[0] === h).map((r) => r[1]));
+          // 구간의 아래·위 끝 바로 안쪽에서 윤곽선의 반지름을 잽니다. 직각 계단이 원뿔이 되지 않습니다.
+          const radius = (h) => Math.max(0, ...rows.slice(1).map(([h1, r1], k) => {
+            const [h0, r0] = rows[k];
+            return h0 !== h1 && h >= Math.min(h0, h1) && h <= Math.max(h0, h1) ? r0 + ((h - h0) / (h1 - h0)) * (r1 - r0) : 0;
+          }));
           const axis = p.type === "loft" ? "z" : p.axis, i = "xyz".indexOf(axis);
           return levels.slice(1).map((top, n) => {
-            const low = levels[n], a = radius(low) * 2, b = radius(top) * 2, center = [...p.center];
+            const low = levels[n], a = radius(low + 0.001) * 2, b = radius(top - 0.001) * 2, center = [...p.center];
             center[i] += (low + top) / 2;
             return { name: p.name, type: Math.abs(a - b) < 0.5 ? "cylinder" : "cone", axis, center, size: Math.abs(a - b) < 0.5 ? [a, 0, top - low] : [a, b, top - low], tilt: p.tilt || 0, profile: [] };
           }).filter((q) => q.size[2] > 0.1 && Math.max(q.size[0], q.size[1]) > 0.1);
@@ -4052,17 +4196,20 @@ Rules:
     }
     function cateModel(model, options) {
       const parts = cateForm(model.parts), warnings = [];
+      let checks = (model.checks || []).map((c) => ({ ...c }));
+      exactDimensions(parts, model.dimensions || [], checks);
       // 스핀들이 없는 체크 밸브는 P3 을 만들지 않습니다.
       const points = catePoints(parts).filter((pt) => pt.n !== 3 || options.skey !== "VCFL");
       // ---- PARAM: 1 보어, 2 연결 형식, 3 부터 도면 치수, 맨 끝 무게 ----
       let names = [];
-      for (const c of model.checks || []) if (!names.some((n) => n.letter === c.letter) && model.dimensions?.some((d) => d.letter === c.letter && d.value > 0))
+      for (const c of checks) if (!names.some((n) => n.letter === c.letter) && model.dimensions?.some((d) => d.letter === c.letter && d.value > 0))
         names.push({ letter: c.letter, value: model.dimensions.find((d) => d.letter === c.letter && d.value > 0).value, meaning: model.dimensions.find((d) => d.letter === c.letter).meaning });
       const measured = !names.length;
       if (measured) { // 도면 치수가 없는 모델(직접 만든 것 등)은 전체 크기를 잽니다.
         const reach = (i) => Math.round((Math.max(...parts.map((p) => partExtent(p)[i][2])) - Math.min(...parts.map((p) => partExtent(p)[i][0]))) * 10) / 10;
         names = [["W", reach(0), "OVERALL WIDTH"], ["D", reach(1), "OVERALL DEPTH"], ["H", reach(2), "OVERALL HEIGHT"]].map(([letter, value, meaning]) => ({ letter, value, meaning }));
         model = { ...model, table: null, dimensions: names };
+        checks = [];
         warnings.push("도면 치수가 없어 전체 폭·깊이·높이를 PARAM 으로 썼습니다");
       }
       const P = {};
@@ -4071,17 +4218,26 @@ Rules:
       // 치수 위치는 식이 정확하게 떨어지도록 먼저 정합니다 (0 에서 시작해 치수를 따라 퍼뜨립니다).
       const anchors = [0, 1, 2].map(() => [{ v: 0, e: {} }]);
       const near = (i, v, tol = 0.6) => anchors[i].find((a) => Math.abs(a.v - v) <= tol);
-      for (let again = true; again;) {
-        again = false;
-        for (const c of measured ? [] : model.checks) {
-          const i = "xyz".indexOf(c.axis), id = names.findIndex((n) => n.letter === c.letter) + 3;
-          if (i < 0 || id < 3 || Math.abs(Math.abs(c.to - c.from) - P[id]) > Math.max(1, P[id] * 0.005)) continue;
-          const [lo, hi] = [c.from, c.to].sort((a, b) => a - b);
-          const a = near(i, lo), b = near(i, hi);
-          if (!a && !b && Math.abs(lo + hi) <= 1) { anchors[i].push({ v: lo, e: { [id]: -0.5 } }, { v: hi, e: { [id]: 0.5 } }); again = true; }
-          else if (a && !b) { anchors[i].push({ v: hi, e: exprAdd(a.e, { [id]: 1 }) }); again = true; }
-          else if (b && !a) { anchors[i].push({ v: lo, e: exprAdd(b.e, { [id]: 1 }, -1) }); again = true; }
+      // 0 과 이어지지 않는 치수는 한쪽 끝을 비율로 잡고, 다른 끝은 반드시 그 PARAM 만큼 떨어지게 합니다.
+      const usable = checks.map((c) => {
+        const i = "xyz".indexOf(c.axis), id = names.findIndex((n) => n.letter === c.letter) + 3;
+        const [lo, hi] = [c.from, c.to].sort((a, b) => a - b);
+        return i < 0 || id < 3 || Math.abs(hi - lo - P[id]) > Math.max(1, P[id] * 0.005) ? null : { i, id, lo, hi, letter: c.letter };
+      }).filter(Boolean);
+      for (;;) {
+        for (let again = true; again;) {
+          again = false;
+          for (const { i, id, lo, hi } of usable) {
+            const a = near(i, lo), b = near(i, hi);
+            if (!a && !b && Math.abs(lo + hi) <= 1) { anchors[i].push({ v: lo, e: { [id]: -0.5 } }, { v: hi, e: { [id]: 0.5 } }); again = true; }
+            else if (a && !b) { anchors[i].push({ v: hi, e: exprAdd(a.e, { [id]: 1 }) }); again = true; }
+            else if (b && !a) { anchors[i].push({ v: lo, e: exprAdd(b.e, { [id]: 1 }, -1) }); again = true; }
+          }
         }
+        const open = usable.find(({ i, lo, hi }) => !near(i, lo) && !near(i, hi));
+        if (!open) break;
+        const e = exprFit(open.lo, P, ids);
+        anchors[open.i].push({ v: open.lo, e }, { v: open.hi, e: exprAdd(e, { [open.id]: 1 }) });
       }
       // 같은 위치는 언제나 같은 식이 되게 기억해, 맞닿은 면이 모든 크기에서 붙어 있게 합니다.
       const pos = (i, v) => {
@@ -4242,7 +4398,14 @@ Rules:
       const kept = ids.filter((i) => used.has(i));
       const renumber = (s) => s.replace(/PARAM\[(\d+)\]/g, (all, n) => (n < 3 ? all : `PARAM[${kept.indexOf(Number(n)) + 3}]`));
       const dims = kept.map((i) => names[i - 3]);
-      const params = [["", "NOMINAL BORE"], ["", "CONN TYPE"], ...dims.map((d) => [d.letter, asciiText(`${asciiText(d.meaning).toUpperCase() || "DIMENSION"} ${asciiText(d.letter)}`).slice(0, 60)]), ["", "WEIGHT"]];
+      const seen = new Map(); // 같은 이름은 번호로 구분합니다.
+      const labels = dims.map((d) => {
+        const source = model.dimensions.find((m) => m.letter === d.letter) || d;
+        const label = (measured ? d.meaning : dimensionLabel(source, checks, parts)).slice(0, 56), n = (seen.get(label) || 0) + 1;
+        seen.set(label, n);
+        return n > 1 ? `${label} ${n}` : label;
+      });
+      const params = [["", "NOMINAL BORE"], ["", "CONN TYPE"], ...dims.map((d, k) => [d.letter, labels[k]]), ["", "WEIGHT"]];
       const sizes = cateSizes(model, dims.map((d) => d.letter), options);
       // ---- 모든 크기에서 길이가 0 이하가 되지 않는지 확인 ----
       for (const s of sizes) {
@@ -4269,7 +4432,14 @@ Rules:
           `PARA ${[bore, options.conn, ...s.values.map((v) => Math.round(v * 100) / 100), s.weight || 0].join(" ")}`,
           `PTRE PTSET /${N}/PTSE`, `GMRE GMSET /${N}/GMSE`, `DTRE DTSET /${N}/DTSE`, `BLRF BTSET /${N}/BTSE`, "END");
       }
-      return { text: lines.join("\r\n").replace(/(?<!\r)\n/g, "\r\n") + "\r\n", params: params.map(([letter, text]) => ({ letter, text })), sizes, warnings, shapes };
+      // ---- 도면에 적힌 치수가 모두 내보낸 형상에 그 값 그대로 있는지 ----
+      const built = checkDimensions(parts, names, checks).ok;
+      const stated = measured ? [] : model.dimensions.filter((d) => d.value > 0 && d.direction !== "none");
+      const bad = stated.filter((d) => !usable.some((c) => c.letter === d.letter && built.includes(d.letter) &&
+        Math.abs(exprValue(near(c.i, c.hi).e, P) - exprValue(near(c.i, c.lo).e, P) - d.value) < 0.05)).map((d) => d.letter);
+      const report = { total: stated.length + (model.missed || []).length, bad: [...bad, ...(model.missed || []).map(String)] };
+      if (report.bad.length) warnings.push(`치수 확인 필요: ${report.bad.join(", ")}`);
+      return { report, text: lines.join("\r\n").replace(/(?<!\r)\n/g, "\r\n") + "\r\n", params: params.map(([letter, text]) => ({ letter, text })), sizes, warnings, shapes };
     }
 
     // ---- 내보내기 칸: 버튼 하나를 누르면 이름과 코드를 확인하고 파일을 받습니다. ----
@@ -4321,7 +4491,11 @@ Rules:
         setTimeout(() => URL.revokeObjectURL(link.href), 2000);
         statusEl.textContent = made.warnings.length ? `확인: ${made.warnings.join(" / ")}` : "";
       });
-      catePanel.replaceChildren(grid, note, save);
+      const { report } = cateModel(general, { name: "CHECK", skey: start.skey, gtyp: "VALV", dn: 1, size: "", weight: 0, conn: "FBB", desc: "" });
+      const match = document.createElement("p");
+      match.className = `text-[11px] font-medium ${report.bad.length ? "text-[#d70015]" : "text-[#248a3d]"}`;
+      match.textContent = !report.total ? "" : report.bad.length ? `도면 치수 ${report.total - report.bad.length}/${report.total} 일치 · 확인: ${report.bad.join(", ")}` : `도면 치수 ${report.total}/${report.total} 일치`;
+      catePanel.replaceChildren(grid, match, note, save);
       catePanel.classList.remove("hidden");
     });
 
@@ -4355,21 +4529,136 @@ Rules:
       const hit = ray.intersectObjects(meshes, false)[0];
       return hit ? meshes.indexOf(hit.object) : -1;
     }
-    // ---- 여러 부품을 골라 원통 1개로 합치기 ----
+    // ---- 여러 부품을 골라 1개로 합치기 ----
     // 길이 방향은 고른 것 전체를 덮어 사이의 빈 곳이 없어지고, 지름과 중심은 긴 토막일수록 크게 반영합니다.
-    function mergeRound(parts) {
+    // 고른 부품들의 모양을 따라 하나로 합칩니다. 원통끼리(또는 원통이 대부분)면 단차를 살린 회전체,
+    // 상자가 대부분이면 직각 윤곽을 그대로 둔 상자 또는 돌출 형상입니다.
+    function mergeShapes(parts, steps = true) {
       const boxes = parts.map(partExtent);
+      const volume = (e) => e.reduce((n, [lo, , hi]) => n * Math.max(0.1, hi - lo), 1);
+      const weight = boxes.map(volume);
+      const big = parts[weight.indexOf(Math.max(...weight))];
+      const isRound = (p) => ["cylinder", "cone", "dish", "torus", "sphere", "revolve"].includes(p.type);
+      const roundShare = parts.reduce((n, p, i) => n + (isRound(p) ? weight[i] * 0.785 : 0), 0);
+      const flatShare = parts.reduce((n, p, i) => n + (isRound(p) ? 0 : weight[i]), 0);
+      const made = roundShare > flatShare ? mergeRound(parts, boxes, weight, big.name) : mergeFlat(boxes, big.name);
+      return steps || made.type === "box" || made.type === "cylinder" ? made : plainShape(made, parts, boxes);
+    }
+    // 단차 없이: 원통은 길이로 평균한 굵기의 원통 하나, 상자는 전체를 감싸는 상자 하나.
+    function plainShape(made, parts, boxes) {
       const low = [0, 1, 2].map((i) => Math.min(...boxes.map((e) => e[i][0]))), high = [0, 1, 2].map((i) => Math.max(...boxes.map((e) => e[i][2])));
-      const same = parts.every((p) => (p.type === "cylinder" || p.type === "cone") && p.axis === parts[0].axis);
+      if (made.type !== "revolve") return { name: made.name, type: "box", axis: "z", center: low.map((v, i) => (v + high[i]) / 2), size: high.map((v, i) => near2(v - low[i])), tilt: 0, profile: [] };
+      const a = "xyz".indexOf(made.axis);
+      const long = boxes.map((e) => Math.max(1, e[a][2] - e[a][0]));
+      const d = boxes.reduce((n, e, k) => n + Math.max(...[0, 1, 2].filter((i) => i !== a).map((i) => e[i][2] - e[i][0])) * long[k], 0) / long.reduce((n, v) => n + v, 0);
+      return { ...made, type: "cylinder", size: [near2(d), 0, made.size[2]], profile: [] };
+    }
+    const near2 = (v) => Math.round(v * 100) / 100;
+    // 가까운 값(2% 안)은 같은 값으로 봅니다. 아주 작은 턱이 남지 않게 합니다.
+    function snapValues(values) {
+      const sorted = [...new Set(values)].sort((a, b) => a - b), tol = Math.max(1, (sorted[sorted.length - 1] - sorted[0]) * 0.02);
+      const groups = [];
+      for (const v of sorted) (groups.length && v - groups[groups.length - 1][0] <= tol ? groups[groups.length - 1] : groups[groups.push([]) - 1]).push(v);
+      // 바깥 끝은 그대로 둡니다 (치수가 걸리는 곳).
+      const levels = groups.map((g, i) => (i === 0 ? g[0] : i === groups.length - 1 ? g[g.length - 1] : g.reduce((n, v) => n + v, 0) / g.length));
+      return { levels, of: (v) => levels[groups.findIndex((g) => g.includes(v))] };
+    }
+    function mergeRound(parts, boxes, weight, name) {
+      const rounds = parts.map((p, i) => i).filter((i) => ["cylinder", "cone", "dish", "revolve"].includes(parts[i].type));
+      const lead = rounds.sort((i, j) => weight[j] - weight[i])[0] ?? 0;
       const spread = [0, 1, 2].map((i) => Math.max(...boxes.map((e) => e[i][1])) - Math.min(...boxes.map((e) => e[i][1])));
-      const a = same ? "xyz".indexOf(parts[0].axis) : spread.indexOf(Math.max(...spread));
+      const a = parts[lead].axis ? "xyz".indexOf(parts[lead].axis) : spread.indexOf(Math.max(...spread));
       const others = [0, 1, 2].filter((i) => i !== a);
-      const weight = boxes.map((e) => Math.max(1, e[a][2] - e[a][0])), total = weight.reduce((n, w) => n + w, 0);
-      const mean = (value) => boxes.reduce((n, e, k) => n + value(e) * weight[k], 0) / total;
-      const center = [0, 1, 2].map((i) => (i === a ? (low[i] + high[i]) / 2 : mean((e) => e[i][1])));
-      const d = mean((e) => Math.max(...others.map((i) => e[i][2] - e[i][0])));
-      const longest = parts[weight.indexOf(Math.max(...weight))];
-      return { name: longest.name, type: "cylinder", axis: "xyz"[a], center, size: [Math.round(d * 10) / 10, 0, high[a] - low[a]], tilt: 0, profile: [] };
+      const heavy = boxes.reduce((n, e, k) => n + weight[k], 0);
+      const center = [0, 1, 2].map((i) => boxes.reduce((n, e, k) => n + e[i][1] * weight[k], 0) / heavy);
+      const radius = boxes.map((e) => Math.max(...others.map((i) => e[i][2] - e[i][0])) / 2);
+      const cuts = snapValues(boxes.flatMap((e) => [e[a][0], e[a][2]]));
+      const spans = boxes.map((e) => [cuts.of(e[a][0]), cuts.of(e[a][2])]);
+      const sizes = snapValues(radius);
+      let rings = cuts.levels.slice(1).map((top, n) => {
+        const low = cuts.levels[n], mid = (low + top) / 2;
+        const r = Math.max(0, ...spans.map(([lo, hi], k) => (mid > lo && mid < hi ? sizes.of(radius[k]) : 0)));
+        return [low, top, r];
+      });
+      // 떨어진 사이는 이웃한 가는 쪽 굵기로 잇습니다.
+      rings = rings.map(([low, top, r], n) => [low, top, r || Math.min(...[rings[n - 1]?.[2], rings[n + 1]?.[2]].filter((v) => v > 0))]).filter((x) => Number.isFinite(x[2]) && x[2] > 0);
+      rings = rings.reduce((list, ring) => {
+        const last = list[list.length - 1];
+        if (last && Math.abs(last[2] - ring[2]) < 0.01) last[1] = ring[1];
+        else list.push([...ring]);
+        return list;
+      }, []);
+      center[a] = (rings[0][0] + rings[rings.length - 1][1]) / 2;
+      const length = rings[rings.length - 1][1] - rings[0][0], axis = "xyz"[a];
+      if (rings.length === 1) return { name, type: "cylinder", axis, center, size: [near2(rings[0][2] * 2), 0, near2(length)], tilt: 0, profile: [] };
+      const profile = [[0, rings[0][0] - center[a]], ...rings.flatMap(([low, top, r]) => [[r, low - center[a]], [r, top - center[a]]]), [0, rings[rings.length - 1][1] - center[a]]];
+      return { name, type: "revolve", axis, center, size: [near2(Math.max(...rings.map((r) => r[2])) * 2), 0, near2(length)], tilt: 0, profile: profile.map((q) => q.map(near2)) };
+    }
+    // 직사각형들의 합집합 외곽선. 떨어져 있으면 가장 가까운 사이를 이어 줍니다. 이을 수 없으면 null.
+    function rectOutline(rects) {
+      const xs = snapValues(rects.flatMap((r) => [r[0], r[2]])), ys = snapValues(rects.flatMap((r) => [r[1], r[3]]));
+      const list = rects.map((r) => [xs.of(r[0]), ys.of(r[1]), xs.of(r[2]), ys.of(r[3])]);
+      for (let tries = 0; tries <= rects.length; tries++) {
+        const X = [...new Set(list.flatMap((r) => [r[0], r[2]]))].sort((a, b) => a - b), Y = [...new Set(list.flatMap((r) => [r[1], r[3]]))].sort((a, b) => a - b);
+        const filled = (i, j) => i >= 0 && j >= 0 && i < X.length - 1 && j < Y.length - 1 &&
+          list.some((r) => (X[i] + X[i + 1]) / 2 > r[0] && (X[i] + X[i + 1]) / 2 < r[2] && (Y[j] + Y[j + 1]) / 2 > r[1] && (Y[j] + Y[j + 1]) / 2 < r[3]);
+        const cells = [];
+        for (let i = 0; i < X.length - 1; i++) for (let j = 0; j < Y.length - 1; j++) if (filled(i, j)) cells.push([i, j]);
+        const seen = new Set([String(cells[0])]), todo = [cells[0]];
+        while (todo.length) {
+          const [i, j] = todo.pop();
+          for (const next of [[i + 1, j], [i - 1, j], [i, j + 1], [i, j - 1]]) if (filled(...next) && !seen.has(String(next))) { seen.add(String(next)); todo.push(next); }
+        }
+        if (seen.size < cells.length) { // 떨어진 덩어리: 마주 보는 것 가운데 가장 가까운 둘 사이를 메웁니다.
+          let best = null;
+          for (const p of list) for (const q of list) for (const [u, v] of [[0, 1], [1, 0]]) {
+            const lo = Math.max(p[v], q[v]), hi = Math.min(p[v + 2], q[v + 2]), gap = q[u] - p[u + 2];
+            if (hi > lo && gap > 0 && (!best || gap < best.gap)) { const rect = []; rect[u] = p[u + 2]; rect[u + 2] = q[u]; rect[v] = lo; rect[v + 2] = hi; best = { gap, rect }; }
+          }
+          if (!best) return null;
+          list.push(best.rect);
+          continue;
+        }
+        // 채운 칸의 바깥 변을 반시계 방향으로 잇습니다.
+        const edges = new Map();
+        const add = (from, to) => edges.set(String(from), [...(edges.get(String(from)) || []), to]);
+        for (const [i, j] of cells) {
+          if (!filled(i, j - 1)) add([i, j], [i + 1, j]);
+          if (!filled(i + 1, j)) add([i + 1, j], [i + 1, j + 1]);
+          if (!filled(i, j + 1)) add([i + 1, j + 1], [i, j + 1]);
+          if (!filled(i - 1, j)) add([i, j + 1], [i, j]);
+        }
+        const loops = [];
+        for (const start of [...edges.keys()]) {
+          const loop = [];
+          let at = start;
+          while (edges.get(at)?.length) { const to = edges.get(at).pop(); loop.push(at.split(",").map(Number)); at = String(to); }
+          if (loop.length) loops.push(loop.map(([i, j]) => [X[i], Y[j]]));
+        }
+        const area = (l) => l.reduce((n, p, i) => n + p[0] * l[(i + 1) % l.length][1] - l[(i + 1) % l.length][0] * p[1], 0) / 2;
+        const outer = loops.sort((a, b) => area(b) - area(a))[0];
+        const points = outer.filter((p, i) => {
+          const a = outer[(i + outer.length - 1) % outer.length], b = outer[(i + 1) % outer.length];
+          return !((a[0] === p[0] && p[0] === b[0]) || (a[1] === p[1] && p[1] === b[1]));
+        });
+        return { points, area: area(outer) };
+      }
+      return null;
+    }
+    function mergeFlat(boxes, name) {
+      const low = [0, 1, 2].map((i) => Math.min(...boxes.map((e) => e[i][0]))), high = [0, 1, 2].map((i) => Math.max(...boxes.map((e) => e[i][2])));
+      // 세 방향 가운데 빈 곳을 가장 덜 메우는 쪽으로 밉니다 (같으면 정면 윤곽).
+      const tries = [1, 2, 0].map((a) => {
+        const uv = [[1, 2], [0, 2], [0, 1]][a];
+        const outline = rectOutline(boxes.map((e) => [e[uv[0]][0], e[uv[1]][0], e[uv[0]][2], e[uv[1]][2]]));
+        return outline && { a, uv, outline, volume: outline.area * (high[a] - low[a]) };
+      }).filter(Boolean).sort((p, q) => (p.volume - q.volume > q.volume * 0.005 ? 1 : q.volume - p.volume > p.volume * 0.005 ? -1 : 0));
+      const center = low.map((v, i) => (v + high[i]) / 2), size = high.map((v, i) => near2(v - low[i]));
+      const best = tries[0];
+      if (!best || best.outline.points.length <= 4) return { name, type: "box", axis: "z", center, size, tilt: 0, profile: [] };
+      const { a, uv, outline } = best;
+      return { name, type: "extrude", axis: "xyz"[a], center, size: [0, 0, size[a]], tilt: 0,
+        profile: outline.points.map(([u, v]) => [near2(u - center[uv[0]]), near2(v - center[uv[1]])]) };
     }
     function toggleMulti(i) {
       if (!multi) {
@@ -4398,28 +4687,33 @@ Rules:
       const hint = document.createElement("p");
       hint.className = "text-[10px] text-[#6e6e73]";
       hint.textContent = "합칠 부품을 3D 에서 차례로 누르세요. 다시 누르면 빠집니다.";
-      const join = document.createElement("button");
-      join.type = "button";
-      join.textContent = "원통 1개로 합치기";
-      join.disabled = chosen.length < 2;
-      join.className = "primary w-full rounded-lg border border-black/10 px-2 py-1 font-semibold disabled:opacity-40";
-      join.addEventListener("click", () => {
-        remember();
-        const made = mergeRound(chosen);
-        general.parts = [...general.parts.filter((p) => !chosen.includes(p)), made];
-        const at = general.parts.length - 1;
-        closePart();
-        openPart(at, 0, 0); // 합친 원통의 지름과 길이를 바로 고칠 수 있게
-        applyEdit();
+      const joins = [["단차 살려 합치기", true, "primary w-full rounded-lg border border-black/10 px-2 py-1 font-semibold disabled:opacity-40"],
+        ["단순하게 합치기", false, "w-full rounded-lg border border-black/10 px-2 py-1 hover:bg-black/5 disabled:opacity-40"]].map(([text, steps, style]) => {
+        const join = document.createElement("button");
+        join.type = "button";
+        join.textContent = text;
+        join.disabled = chosen.length < 2;
+        join.className = style;
+        join.addEventListener("click", () => {
+          remember();
+          const made = mergeShapes(chosen, steps);
+          general.parts = [...general.parts.filter((p) => !chosen.includes(p)), made];
+          const at = general.parts.length - 1;
+          closePart();
+          openPart(at, 0, 0); // 합친 부품의 치수를 바로 고칠 수 있게
+          applyEdit();
+        });
+        return join;
       });
       const stop = document.createElement("button");
       stop.type = "button";
       stop.textContent = "취소";
       stop.className = "w-full rounded-lg border border-black/10 px-2 py-1 hover:bg-black/5";
       stop.addEventListener("click", closePart);
-      edgeBox.replaceChildren(title, hint, join, stop);
+      edgeBox.replaceChildren(title, hint, ...joins, stop);
     }
     function closePart() {
+      stopSquare();
       if (multi) { multi = null; if (general) rebuildGeneral(); }
       if (edgeBox.dataset.part === undefined) return;
       cancelCut();
@@ -4540,7 +4834,7 @@ Rules:
       more.append(summary, inner);
       more.addEventListener("toggle", () => (moreOpen = more.open));
       const gather = action("다른 부품과 합치기 (Shift+클릭)", () => toggleMulti(-1), "w-full text-[11px] hover:bg-black/5");
-      edgeBox.replaceChildren(head, cut && cut.part === i ? cutFields(part) : subFields(part, number), ...lineButton, grid(3, sizes), grid(3, places), more, gather);
+      edgeBox.replaceChildren(head, squaring ? squareFields() : cut && cut.part === i ? cutFields(part) : subFields(part, number), ...lineButton, grid(3, sizes), grid(3, places), more, gather);
     }
     function copyPart() {
       const i = Number(edgeBox.dataset.part), part = general.parts[i];
@@ -4577,6 +4871,7 @@ Rules:
         e.preventDefault();
         if (e.key === "Delete") removePart();
         else if (cut) { cancelCut(); fillPartBox(); }
+        else if (squaring) { stopSquare(); fillPartBox(); }
         else if (sub && sub.kind !== "part") { clearSub(); sub = { part: Number(edgeBox.dataset.part), kind: "part" }; placeSub(); fillPartBox(); }
         else closePart();
       }
@@ -5047,7 +5342,7 @@ Rules:
       return best;
     }
     // 마우스 아래의 모서리, 없으면 면 (고른 부품에서만)
-    function subAt(i, clientX, clientY) {
+    function subAt(i, clientX, clientY, faceOnly) {
       const part = general.parts[i], mesh = meshOf(i);
       if (!mesh || !(part.type === "box" || part.type === "hexa" || roundKind(part))) return null;
       meshGroup.updateMatrixWorld(true);
@@ -5055,7 +5350,7 @@ Rules:
       const ray = new THREE.Raycaster();
       ray.setFromCamera(new THREE.Vector2((mouse.x / box.width) * 2 - 1, -(mouse.y / box.height) * 2 + 1), camera);
       const hit = ray.intersectObject(mesh, false)[0];
-      if (!roundKind(part)) {
+      if (!roundKind(part) && !faceOnly) {
         const found = lineAt(part, mesh, mouse, box);
         if (found) return { part: i, kind: "edge", axis: found.line.axis, corners: found.line.corners };
       }
@@ -5085,6 +5380,55 @@ Rules:
         if (best && Math.abs(d[a]) > 0) { out[a] = d[a] + best.off; notes.push(`${"XYZ"[a]} ${Math.round(best.m * 100) / 100} 에 붙음`); }
       }
       return { d: out, note: notes.join(", ") };
+    }
+    // ---- 면 두 개 직각 맞추기: 먼저 고른 면은 그대로 두고, 나중에 누른 면을 거기에 직각으로 세웁니다. ----
+    let squaring = null; // { normal: 기준 면의 방향, note }
+    function faceNormal(part, pick) {
+      if (pick.kind === "cap") {
+        const n = [0, 0, 0];
+        n["xyz".indexOf(part.axis)] = pick.side;
+        return turnPoint(n, part.tilt || 0);
+      }
+      const q = cornersOf(part), [a, b, c, d] = pick.corners.map((i) => q[i]);
+      const u = c.map((v, i) => v - a[i]), w = d.map((v, i) => v - b[i]);
+      const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]], long = Math.hypot(...n) || 1;
+      return turnPoint(n.map((v) => v / long), part.tilt || 0);
+    }
+    // 못 맞추면 이유를 돌려줍니다.
+    function squareFace(part, pick, normal) {
+      const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+      const now = faceNormal(part, pick);
+      if (Math.abs(dot(now, normal)) < 0.002) return "이미 직각입니다.";
+      if (pick.kind === "cap") { // 원통 끝면: 기울기를 바꿔 축을 기준 면에 나란히 놓습니다.
+        if (part.axis === "y") return "앞뒤 방향 원통은 기울일 수 없습니다.";
+        const base = (Math.atan2(part.axis === "z" ? -normal[2] : normal[0], part.axis === "z" ? normal[0] : normal[2]) * 180) / Math.PI;
+        const turn = [base - 180, base, base + 180].sort((a, b) => Math.abs(a - (part.tilt || 0)) - Math.abs(b - (part.tilt || 0)))[0];
+        if (Math.abs(normal[0]) + Math.abs(normal[2]) < 0.2) return "이 두 면은 직각으로 맞출 수 없습니다.";
+        part.tilt = Math.round(turn * 100) / 100;
+        return "";
+      }
+      const ref = turnPoint(normal, -(part.tilt || 0)), face = turnPoint(now, -(part.tilt || 0));
+      const want = face.map((v, i) => v - dot(face, ref) * ref[i]), long = Math.hypot(...want), t = pick.axis;
+      if (long < 0.3 || Math.abs(want[t] / long) < 0.3) return "나란한 면은 직각이 될 수 없습니다. 다른 면을 골라 주세요.";
+      const points = cornersOf(part), grid = gridOf(part);
+      const at = (n) => [n % grid[0], Math.floor(n / grid[0]) % grid[1], Math.floor(n / grid[0] / grid[1])];
+      const group = points.map((_, n) => n).filter((n) => at(n)[t] === (pick.side > 0 ? grid[t] - 1 : 0));
+      const middle = [0, 1, 2].map((a) => group.reduce((sum, n) => sum + points[n][a], 0) / group.length);
+      for (const n of group) points[n][t] = middle[t] - [0, 1, 2].filter((a) => a !== t).reduce((sum, a) => sum + want[a] * (points[n][a] - middle[a]), 0) / want[t];
+      setCorners(part, points, grid);
+      return "";
+    }
+    function startSquare() {
+      const part = general.parts[sub.part], shape = subShape(part, meshOf(sub.part), sub);
+      squaring = { normal: faceNormal(part, sub), note: "" };
+      clearSub();
+      drawMark(marks.selected, shape, 0x30d158);
+      fillPartBox();
+    }
+    function stopSquare() {
+      if (!squaring) return;
+      squaring = null;
+      drawMark(marks.selected, null);
     }
     // ---- 선 추가: 누른 모서리에 직각으로 선을 넣습니다. 가까운 끝에서의 거리, 반대쪽 거리(다르면 대각선) ----
     let cut = null; // { part } 모서리를 고르는 중, { part, axis, segment, end, across, face, side, near, far, same } 거리를 정하는 중
@@ -5218,6 +5562,20 @@ Rules:
       applyEdit();
     }
     // 비스듬해진 면이나 선을 가장 바깥 높이에 맞춰 평평하게 만듭니다. 선을 고른 경우에는 그 선이 놓인 면 전체를 맞춥니다.
+    function squareFields() {
+      const row = document.createElement("div");
+      row.className = "space-y-1 rounded-lg bg-black/5 p-1.5";
+      const title = document.createElement("p");
+      title.className = "text-[10px] font-semibold text-[#1d1d1f]";
+      title.textContent = squaring.note || "직각으로 맞출 면을 누르세요 (초록 면이 기준)";
+      const stop = document.createElement("button");
+      stop.type = "button";
+      stop.textContent = "취소";
+      stop.className = "rounded-lg border border-black/10 bg-white px-2 py-1";
+      stop.addEventListener("click", () => { stopSquare(); fillPartBox(); });
+      row.append(title, stop);
+      return row;
+    }
     function slopes(part, pick) {
       const points = cornersOf(part);
       return [0, 1, 2].filter((b) => (pick.kind === "face" ? b === pick.axis : b !== pick.axis) &&
@@ -5321,6 +5679,7 @@ Rules:
       note.className = "text-[10px] text-[#0071e3] empty:hidden";
       row.append(fields, note);
       const extras = [];
+      if (sub.kind === "face" || sub.kind === "cap") extras.push(["직각 맞추기", startSquare]);
       if ((sub.kind === "edge" || sub.kind === "face") && slopes(part, sub).length) extras.push(["평평하게", flatten]);
       if (addedLayer(part, sub)) extras.push(["이 선 지우기", removeLine]);
       for (const extra of extras) {
@@ -5422,6 +5781,17 @@ Rules:
       if (editing()) {
         if (gizmoDown) return;
         const i = partAt(e.clientX, e.clientY), open = edgeBox.dataset.part === undefined ? -1 : Number(edgeBox.dataset.part);
+        if (squaring) { // 직각으로 맞출 면을 누르는 중
+          const face = i >= 0 ? subAt(i, e.clientX, e.clientY, true) : null;
+          if (!face || (face.kind !== "face" && face.kind !== "cap")) return;
+          const before = JSON.stringify(general.parts), why = squareFace(general.parts[i], face, squaring.normal);
+          if (why) { squaring.note = why; return fillPartBox(); }
+          const after = general.parts;
+          general.parts = JSON.parse(before); remember(); general.parts = after; // 되돌리기에 남깁니다.
+          stopSquare();
+          openPart(i, e.clientX, e.clientY);
+          return applyEdit();
+        }
         if (multi || e.shiftKey || e.ctrlKey || e.metaKey) return i >= 0 ? toggleMulti(i) : undefined; // 여러 개 고르기
         if (cut && cut.part === open && !roundKind(general.parts[open])) { // 선을 넣을 모서리를 고르는 중
           if (startCut(open, e.clientX, e.clientY)) return fillPartBox();
@@ -6790,7 +7160,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 요령 쌓기
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 치수 일치
   </footer>
 </body>
 </html>
