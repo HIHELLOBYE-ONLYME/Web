@@ -876,7 +876,8 @@
         return !sliver || inWheel(p) || needed(p);
       });
       // 겹치거나 맞닿아 한 덩어리를 이루는 상자들(덮개, 끝판, 띠)은 상자 하나로 합칩니다.
-      // 정면에서 본 윤곽에 빈 곳이 적을 때만 합치므로, 요크처럼 가운데가 뚫린 틀은 그대로입니다.
+      // 합친 상자 속에 빈 곳이 적을 때만(3D 부피 기준) 합칩니다. 정면만 보면 뒤로 튀어나온 모터함과
+      // 기어 케이스처럼 높이·깊이가 다른 덩어리가 큰 판 하나가 되고, 요크처럼 가운데가 뚫린 틀이 막힙니다.
       // 둘씩만 보면 '넓은 덮개 + 좁은 몸통 둘' 을 놓치므로 셋씩, 그리고 이어진 덩어리 전체도 봅니다.
       kept = kept.map((p) => (p.type === "hexa" && p.profile.length === 8 && squareEnough(p) ? { ...p, type: "box", profile: [], grid: undefined } : p));
       const solid = (p) => p.type === "box" && Math.abs(p.tilt || 0) < 1;
@@ -885,21 +886,20 @@
         const u = boxOf(p), v = boxOf(q), gaps = [0, 1, 2].map((a) => Math.max(u[a][0], v[a][0]) - Math.min(u[a][2], v[a][2]));
         return gaps.filter((g) => g < -0.5).length >= 2 && Math.max(...gaps) <= span * 0.015;
       };
-      const cover = (boxes) => { // 정면(X-Z)에서 상자들이 덮는 넓이
-        const cuts = (i) => [...new Set(boxes.flatMap((e) => [e[i][0], e[i][2]]))].sort((a, b) => a - b);
-        const xs = cuts(0), zs = cuts(2);
-        let area = 0;
-        for (let i = 0; i + 1 < xs.length; i++) for (let k = 0; k + 1 < zs.length; k++) {
-          const x = (xs[i] + xs[i + 1]) / 2, z = (zs[k] + zs[k + 1]) / 2;
-          if (boxes.some((e) => x > e[0][0] && x < e[0][2] && z > e[2][0] && z < e[2][2])) area += (xs[i + 1] - xs[i]) * (zs[k + 1] - zs[k]);
+      const filled = (boxes) => { // 상자들이 실제로 차지하는 부피 (겹친 곳은 한 번)
+        const cuts = [0, 1, 2].map((i) => [...new Set(boxes.flatMap((e) => [e[i][0], e[i][2]]))].sort((a, b) => a - b));
+        let total = 0;
+        for (let i = 0; i + 1 < cuts[0].length; i++) for (let j = 0; j + 1 < cuts[1].length; j++) for (let k = 0; k + 1 < cuts[2].length; k++) {
+          const mid = [i, j, k].map((n, a) => (cuts[a][n] + cuts[a][n + 1]) / 2);
+          if (boxes.some((e) => mid.every((v, a) => v > e[a][0] && v < e[a][2]))) total += [i, j, k].reduce((size, n, a) => size * (cuts[a][n + 1] - cuts[a][n]), 1);
         }
-        return area;
+        return total;
       };
       const merged = (group) => {
         const boxes = group.map(boxOf);
         const all = [0, 1, 2].map((a) => [Math.min(...boxes.map((e) => e[a][0])), 0, Math.max(...boxes.map((e) => e[a][2]))]);
-        const fill = cover(boxes) / ((all[0][2] - all[0][0]) * (all[2][2] - all[2][0]));
-        if (fill < 0.8 || boxes.reduce((n, e) => n + volume(e), 0) < volume(all) * 0.45) return null;
+        const fill = filled(boxes) / volume(all);
+        if (fill < 0.9) return null;
         const big = group.reduce((best, p) => (volume(boxOf(p)) > volume(boxOf(best)) ? p : best));
         const joined = { ...big, center: all.map(([low, , high]) => (low + high) / 2), size: all.map(([low, , high]) => high - low), profile: [] };
         // 합치면 치수 위치가 사라지는 경우에는 그대로 둡니다.
@@ -2843,7 +2843,124 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       snapParts(made, checks, 10 * k);
       for (const part of made) { part.center = part.center.map((v) => Math.round(v * 100) / 100); part.size = part.size.map((v) => Math.round(v * 100) / 100); }
       for (const check of checks) { check.from = Math.round(check.from * 100) / 100; check.to = Math.round(check.to * 100) / 100; }
-      return { parts: made, checks };
+      // mm → 그림의 px. 대조할 때 3D 를 도면 위에 그리는 데 씁니다.
+      const back = (f) => (v) => {
+        let low = -20000, high = 20000;
+        const up = f(high) > f(low);
+        for (let n = 0; n < 50; n++) { const mid = (low + high) / 2; if ((f(mid) < v) === up) low = mid; else high = mid; }
+        return (low + high) / 2;
+      };
+      const toY = back(deep);
+      const toPx = { x: back(X), z: back(Z), y: side >= 0 && along("y").length ? (v) => side + toY(v * turn) : null };
+      return { parts: made, checks, toPx };
+    }
+    // ---- 읽은 3D 를 도면과 대조해 Claude 가 스스로 고칩니다 (사용자 승인 2026-12-28) ----
+    // 부품 외곽선을 자홍색으로 그리고 번호를 답니다. toPx 가 있으면 도면 위에, 없으면 빈 종이에 정면·측면을 나란히 그립니다.
+    function overlayViews(parts, base, toPx) {
+      const all = parts.map((p) => partExtent(p));
+      const low = [0, 1, 2].map((a) => Math.min(...all.map((e) => e[a][0]))), high = [0, 1, 2].map((a) => Math.max(...all.map((e) => e[a][2])));
+      const canvas = document.createElement("canvas"), views = [];
+      if (base && toPx) {
+        canvas.width = base.width;
+        canvas.height = base.height;
+        views.push({ i: 0, h: toPx.x, v: toPx.z, name: "X" });
+        if (toPx.y) views.push({ i: 1, h: toPx.y, v: toPx.z, name: "Y" });
+      } else {
+        canvas.width = 2000;
+        canvas.height = 1400;
+        const k = Math.min(880 / Math.max(high[0] - low[0], high[1] - low[1], 1), 1260 / Math.max(high[2] - low[2], 1));
+        for (const [i, name, left] of [[0, "X", 70], [1, "Y", 1070]]) views.push({ i, name, h: (v) => left + (v - low[i]) * k, v: (z) => 1340 - (z - low[2]) * k });
+      }
+      const g = canvas.getContext("2d");
+      g.fillStyle = "#fff";
+      g.fillRect(0, 0, canvas.width, canvas.height);
+      if (base && toPx) g.drawImage(base, 0, 0);
+      const step = [5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000].find((n) => n >= (high[2] - low[2]) / 12) || 5000;
+      g.font = "12px Arial";
+      for (const view of views) { // mm 눈금: 고칠 값을 바로 읽을 수 있게
+        g.fillStyle = g.strokeStyle = "#1565c0";
+        for (let m = Math.floor(low[view.i] / step) * step; m <= high[view.i] + step / 2; m += step) {
+          const x = view.h(m);
+          g.fillRect(x, canvas.height - 12, 1, 12);
+          g.fillText(`${view.name}${m}`, x + 2, canvas.height - 14);
+        }
+        if (view.i === 0) for (let m = Math.floor(low[2] / step) * step; m <= high[2] + step / 2; m += step) {
+          g.fillRect(0, view.v(m), 12, 1);
+          g.fillText(`Z${m}`, 14, view.v(m) + 4);
+        }
+      }
+      parts.forEach((part, n) => {
+        for (const view of views) {
+          const i = view.i, e = all[n], round = ["cylinder", "cone", "dish", "torus"].includes(part.type), at = "xyz".indexOf(part.axis);
+          const line = (points) => {
+            g.beginPath();
+            points.forEach(([h, v], k) => (k ? g.lineTo(view.h(h), view.v(v)) : g.moveTo(view.h(h), view.v(v))));
+            g.closePath();
+            g.stroke();
+          };
+          g.strokeStyle = g.fillStyle = "#d0006f";
+          g.lineWidth = 2;
+          let shape;
+          if (round && at === 1 - i) { // 원이 보이는 방향
+            const r = part.size[0] / 2;
+            shape = Array.from({ length: 32 }, (_, k) => [part.center[i] + r * Math.cos((k * Math.PI) / 16), part.center[2] + r * Math.sin((k * Math.PI) / 16)]);
+          } else if (i === 0 && part.tilt) {
+            const w = part.size[0], tall = part.size[2];
+            shape = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => { const q = turnPoint([(a * w) / 2, 0, (b * tall) / 2], part.tilt); return [part.center[0] + q[0], part.center[2] + q[2]]; });
+          } else if (part.type === "cone" && (at === i || at === 2)) {
+            const [a, b] = part.size, half = part.size[2] / 2, c = [part.center[i], part.center[2]];
+            shape = at === 2 ? [[c[0] - a / 2, c[1] - half], [c[0] + a / 2, c[1] - half], [c[0] + b / 2, c[1] + half], [c[0] - b / 2, c[1] + half]]
+              : [[c[0] - half, c[1] - a / 2], [c[0] + half, c[1] - b / 2], [c[0] + half, c[1] + b / 2], [c[0] - half, c[1] + a / 2]];
+          } else shape = [[e[i][0], e[2][0]], [e[i][2], e[2][0]], [e[i][2], e[2][2]], [e[i][0], e[2][2]]];
+          line(shape);
+          const label = String(n), x = view.h(Math.min(...shape.map((q) => q[0]))) + 2, y = view.v(Math.max(...shape.map((q) => q[1]))) + 2;
+          g.font = "bold 13px Arial";
+          g.fillStyle = "#fff";
+          g.fillRect(x, y, g.measureText(label).width + 4, 14);
+          g.fillStyle = "#d0006f";
+          g.fillText(label, x + 2, y + 11);
+        }
+      });
+      return canvas;
+    }
+    function reviewRequest(parts, data, checks, onDrawing) {
+      const object = (properties) => ({ type: "object", properties, required: Object.keys(properties) });
+      const list = (items) => ({ type: "array", items }), text = { type: "string" }, number = { type: "number" };
+      const fields = { name: text, type: { type: "string", enum: ["box", "cylinder", "cone", "dish", "torus"] }, axis: { type: "string", enum: ["x", "y", "z"] }, center: list(number), size: list(number), tilt: number };
+      const schema = object({ problems: list(text), change: list(object({ index: number, ...fields })), add: list(object(fields)), remove: list(number) });
+      const round = (v) => Math.round(v * 10) / 10;
+      const prompt = "A 3D model was built from a mechanical equipment drawing. Check it against the drawing like a strict reviewer and correct what is wrong.\n" +
+        (onDrawing ? "Image 1 is the drawing with the model's outline drawn on it in magenta (front view, and the side view when there is one), each part numbered. Blue ticks give model millimetres (X in the front view, Y in the side view, Z up).\n"
+          : "Image 1 shows the model's front view (left) and side view (right) as numbered magenta outlines with blue millimetre ticks.\n") +
+        "The other images are the original drawing.\n" +
+        "Look part by part and area by area: (1) separate bodies on the drawing (motor box, gear housing, covers, yoke, flanges, handwheel) that the model fused into one or that are missing; " +
+        "(2) parts that are much bigger, smaller or in another place than the drawing lines; (3) parts that the drawing does not have; (4) wrong shape or axis (a shape round in one view is a cylinder, dish or torus). " +
+        "Ignore differences of a few millimetres, bolts, nuts, small holes and ribs. Keep medium detail. Connected parts touch with no gap. Do not move faces that sit on the stated dimensions below.\n" +
+        "Coordinates in mm: X right in the front view, Y depth (negative = toward the viewer of the front view), Z up. size: box [x, y, z]; cylinder [diameter, bore or 0, length] along axis; cone [diameter at low end, diameter at high end, length]; dish [base diameter, 0 toward +axis or 1 toward -axis, height]; torus [outer diameter, tube diameter, 0].\n" +
+        "Answer only the differences: change = the full corrected part with its index, add = missing parts, remove = indexes to delete. Empty lists if the model already matches. problems: what was wrong, short, in Korean.\n" +
+        "Stated dimensions: " + JSON.stringify(checks.map((c) => ({ letter: c.letter, value: c.value, axis: c.axis, from: round(c.from), to: round(c.to) }))) + "\n" +
+        "Parts: " + JSON.stringify(parts.map((p, index) => ({ index, name: p.name, type: p.type === "hexa" ? "box" : p.type, axis: p.axis, center: p.center.map(round), size: p.size.map(round), tilt: p.tilt || 0 }))) +
+        (data.equipment ? "\nEquipment: " + data.equipment : "");
+      return { schema, prompt };
+    }
+    // 고친 답을 적용합니다. 치수가 더 나빠지거나 절반 넘게 지우는 답은 버립니다(null).
+    function applyReview(parts, answer, data, checks) {
+      const remove = new Set((answer.remove || []).map(Math.round));
+      const change = new Map((answer.change || []).map((c) => [Math.round(c.index), c]));
+      if (!remove.size && !change.size && !(answer.add || []).length) return null;
+      if (remove.size > parts.length / 2) return null;
+      const kept = parts.flatMap((p, i) => {
+        if (remove.has(i)) return [];
+        const next = change.has(i) && cleanParts([change.get(i)])[0];
+        return [next || { ...p, center: [...p.center], size: [...p.size] }];
+      });
+      const marks = checks.flatMap((c) => ["xyz".indexOf(c.axis)].filter((i) => i >= 0).flatMap((i) => [[i, c.from], [i, c.to]]));
+      const made = [...kept, ...cleanParts(answer.add || [])];
+      snapParts(made, checks, 3);
+      const next = cateForm(assemble(made, marks));
+      if (!next.length) return null;
+      const before = checkDimensions(parts, data.dimensions, checks), after = checkDimensions(next, data.dimensions, checks);
+      return after.ok.length >= before.ok.length && after.failed.length <= before.failed.length ? { parts: next, check: after } : null;
     }
     // 치수 끝에 조금 못 미치는 부품의 면은 그 끝에 맞춥니다.
     function snapParts(parts, checks, reach) {
@@ -2994,7 +3111,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
             if (d.direction !== "none" && d.value > 0 && check.unchecked.includes(d.letter) && !check.failed.some((f) => f.letter === d.letter))
               check.failed.push({ letter: d.letter, why: `the ${d.value} mm value does not fit the dimension line or ends you gave (check span, ends and direction, and put part edges on the end pixels)` });
           if (byLines) check.unchecked = check.unchecked.filter((letter) => !check.failed.some((f) => f.letter === letter));
-          return { data, parts, checks, check };
+          return { data, parts, checks, check, toPx: read.toPx };
         };
         const first = byLines ? byLines.prompt : prompt;
         let best = await read(first);
@@ -3008,6 +3125,21 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
             if (running.signal.aborted) throw err;
             console.warn(err);
           }
+        }
+        // 만든 3D 를 도면에 겹쳐 다시 보여 주고 틀린 곳을 고치게 합니다. 실패하면 고치기 전 결과를 씁니다.
+        stage = "도면과 대조 중";
+        try {
+          const onDrawing = !!(byLines && best.toPx);
+          const overlay = overlayViews(best.parts, onDrawing ? marked.sheet : null, best.toPx);
+          const request = reviewRequest(best.parts, best.data, best.checks, onDrawing);
+          const answer = await askClaude(key, request.prompt, request.schema, [overlay, images[0], ...(picked ? [preview] : [])], running.signal)
+            .catch((err) => { cost += err.cost || 0; throw err; });
+          cost += answer.cost;
+          const fixed = applyReview(best.parts, answer.data, best.data, best.checks);
+          if (fixed) best = { ...best, ...fixed };
+        } catch (err) {
+          if (running.signal.aborted) throw err;
+          console.warn(err);
         }
         const { data, parts, checks, check } = best;
         clearResult();
@@ -6562,7 +6694,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 크기 조절 통합
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 도면 대조
   </footer>
 </body>
 </html>
