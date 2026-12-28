@@ -3317,7 +3317,7 @@ Rules:
 
     // ---- 3D 에서 부품을 눌러 고치기: 도면을 완벽히 읽지 못한 곳을 직접 보완합니다 ----
     const TYPE_LABELS = { box: "상자", hexa: "변형 상자", cylinder: "원통", cone: "원뿔", dish: "둥근 뚜껑", torus: "고리(핸들)" };
-    let undoSteps = [], redoSteps = [], undoOwner = null;
+    let undoSteps = [], redoSteps = [], undoOwner = null, moreOpen = false;
     const editing = () => shapeSel.value === "general" && built && general;
     // 고치기 전 상태를 담아 둡니다. 새로 해석하면 비웁니다.
     function remember() {
@@ -3361,6 +3361,8 @@ Rules:
       edgeBox.dataset.part = i;
       edgeBox.classList.replace("w-44", "w-56");
       rebuildGeneral();
+      sub = { part: i, kind: "part" }; // 바로 끌어서 옮길 수 있게
+      placeSub();
       fillPartBox();
       edgeBox.classList.remove("hidden");
       const area = host.getBoundingClientRect();
@@ -3443,9 +3445,23 @@ Rules:
       };
       const lineButton = (part.type === "box" || part.type === "hexa" || roundKind(part)) && !cut
         ? [action(roundKind(part) ? "나누기" : "선 추가", () => { clearSub(); cut = { part: i }; fillPartBox(); }, "w-full font-semibold hover:bg-black/5")] : [];
-      edgeBox.replaceChildren(title, cut && cut.part === i ? cutFields(part) : subFields(part, number), ...lineButton, grid(2, kinds), grid(3, sizes), grid(3, places),
-        grid(2, [number("기울기 (도)", part.tilt || 0, (v) => (part.tilt = v))]),
-        grid(2, [action("복사", copyPart, "hover:bg-black/5"), action("삭제", removePart, "text-[#d70015] hover:bg-red-50")]));
+      // 자주 쓰는 것만 보이고, 모양·축·기울기는 접어 둡니다.
+      const head = document.createElement("div");
+      head.className = "flex items-center gap-1";
+      title.classList.replace("w-full", "min-w-0");
+      title.classList.add("flex-1");
+      head.append(title, action("복사", copyPart, "shrink-0 text-[11px] hover:bg-black/5"), action("삭제", removePart, "shrink-0 text-[11px] text-[#d70015] hover:bg-red-50"));
+      const more = document.createElement("details");
+      more.open = moreOpen;
+      const summary = document.createElement("summary");
+      summary.className = "cursor-pointer text-[10px] text-[#6e6e73]";
+      summary.textContent = "모양 · 기울기";
+      const inner = document.createElement("div");
+      inner.className = "mt-1 space-y-1";
+      inner.append(grid(2, kinds), grid(2, [number("기울기 (도)", part.tilt || 0, (v) => (part.tilt = v))]));
+      more.append(summary, inner);
+      more.addEventListener("toggle", () => (moreOpen = more.open));
+      edgeBox.replaceChildren(head, cut && cut.part === i ? cutFields(part) : subFields(part, number), ...lineButton, grid(3, sizes), grid(3, places), more);
     }
     function copyPart() {
       const i = Number(edgeBox.dataset.part), part = general.parts[i];
@@ -3481,7 +3497,7 @@ Rules:
         e.preventDefault();
         if (e.key === "Delete") removePart();
         else if (cut) { cancelCut(); fillPartBox(); }
-        else if (sub) { clearSub(); fillPartBox(); }
+        else if (sub && sub.kind !== "part") { clearSub(); sub = { part: Number(edgeBox.dataset.part), kind: "part" }; placeSub(); fillPartBox(); }
         else closePart();
       }
     });
@@ -3519,6 +3535,7 @@ Rules:
     // 고른 모서리·면의 선분(화면 표시용 world 좌표)과 가운데 점(부품 좌표)
     function subShape(part, mesh, pick) {
       const world = (q) => mesh.localToWorld(new THREE.Vector3(...q));
+      if (pick.kind === "part") return { points: [], mid: [0, 0, 0] };
       if (pick.kind === "edge" || pick.kind === "face") {
         const points = cornersOf(part);
         const chain = pick.kind === "edge" ? pick.corners : [...pick.corners, pick.corners[0]];
@@ -3541,6 +3558,7 @@ Rules:
     }
     // 끌거나 입력할 수 있는 방향 (부품 좌표 0=X, 1=Y, 2=Z)
     function subAxes(part, pick) {
+      if (pick.kind === "part") return [0, 1, 2];
       if (pick.kind === "edge") return [0, 1, 2].filter((a) => a !== pick.axis);
       if (pick.kind === "face") return [pick.axis];
       const at = "xyz".indexOf(part.axis);
@@ -3548,7 +3566,10 @@ Rules:
     }
     // d (부품 좌표의 이동량) 만큼 모서리·면을 옮깁니다.
     function moveSub(part, pick, d) {
-      if (pick.kind === "edge" || pick.kind === "face") {
+      if (pick.kind === "part") {
+        const turned = turnPoint(d, part.tilt || 0);
+        part.center = part.center.map((v, a) => v + turned[a]);
+      } else if (pick.kind === "edge" || pick.kind === "face") {
         const points = cornersOf(part);
         for (const c of pick.corners) for (const a of subAxes(part, pick)) points[c][a] += d[a];
         setCorners(part, points);
@@ -3575,6 +3596,7 @@ Rules:
       handle.position.copy(mesh.localToWorld(new THREE.Vector3(...shape.mid)));
       mesh.getWorldQuaternion(handle.quaternion);
       const axes = subAxes(part, sub);
+      gizmo.size = sub.kind === "part" ? 0.65 : 0.8;
       gizmo.showX = axes.includes(0); gizmo.showY = axes.includes(1); gizmo.showZ = axes.includes(2);
       gizmo.attach(handle);
     }
@@ -3633,10 +3655,13 @@ Rules:
       const mid = subShape(part, meshOf(pick.part), pick).mid, out = [...d], notes = [];
       for (const a of subAxes(part, pick)) {
         const now = part.center[a] + mid[a], wanted = now + d[a];
-        const marks = general.parts.flatMap((other, i) => (i === pick.part ? [] : partExtent(other)[a].filter((_, n) => n !== 1)))
+        const marks = general.parts.flatMap((other, i) => (i === pick.part ? [] : partExtent(other)[a].filter((_, n) => n !== 1 || pick.kind === "part")))
           .concat((general.checks || []).filter((c) => c.axis === "xyz"[a]).flatMap((c) => [c.from, c.to]));
-        const near = marks.reduce((best, m) => (Math.abs(m - wanted) < Math.abs(best - wanted) ? m : best), Infinity);
-        if (Math.abs(near - wanted) <= reach && Math.abs(d[a]) > 0) { out[a] = near - now; notes.push(`${"XYZ"[a]} ${Math.round(near * 100) / 100} 에 붙음`); }
+        // 부품을 통째로 옮길 때는 양쪽 면과 가운데 중 가장 가까운 것을 붙입니다.
+        const points = pick.kind === "part" ? partExtent(part)[a] : [now];
+        let best = null;
+        for (const p of points) for (const m of marks) { const off = m - (p + d[a]); if (Math.abs(off) <= reach && (!best || Math.abs(off) < Math.abs(best.off))) best = { off, m }; }
+        if (best && Math.abs(d[a]) > 0) { out[a] = d[a] + best.off; notes.push(`${"XYZ"[a]} ${Math.round(best.m * 100) / 100} 에 붙음`); }
       }
       return { d: out, note: notes.join(", ") };
     }
@@ -3853,11 +3878,14 @@ Rules:
       row.className = "space-y-1 rounded-lg bg-black/5 p-1.5";
       const title = document.createElement("p");
       title.className = "text-[10px] font-semibold text-[#1d1d1f]";
-      title.textContent = !sub || sub.part !== Number(edgeBox.dataset.part)
-        ? (part.type === "box" || part.type === "hexa" || roundKind(part) ? "모서리나 면을 한 번 더 클릭하면 끌어서 바꿉니다. Alt를 누른 채 끌면 붙지 않습니다." : "")
-        : { edge: "선택한 모서리 이동 (mm)", face: "선택한 면 밀기 (mm, + 바깥)", cap: "끝면 밀기 (mm, + 바깥)", side: "옆면 밀기 (mm, + 바깥)" }[sub.kind];
+      title.textContent = { edge: "선택한 모서리 이동 (mm)", face: "선택한 면 밀기 (mm, + 바깥)", cap: "끝면 밀기 (mm, + 바깥)", side: "옆면 밀기 (mm, + 바깥)" }[sub?.kind] || "";
       row.append(title);
-      if (!sub || sub.part !== Number(edgeBox.dataset.part)) return row;
+      if (!sub || sub.part !== Number(edgeBox.dataset.part) || sub.kind === "part") {
+        title.textContent = part.type === "box" || part.type === "hexa" || roundKind(part) ? "화살표로 옮기고, 모서리·면을 누르면 모양을 바꿉니다." : "화살표로 옮깁니다.";
+        title.className = "text-[10px] text-[#6e6e73]";
+        row.className = "";
+        return row;
+      }
       const fields = document.createElement("div");
       fields.className = "grid grid-cols-2 gap-1";
       const outward = sub.kind === "face" || sub.kind === "cap" ? sub.side : 1;
@@ -3892,6 +3920,7 @@ Rules:
         drag = { start: handle.position.clone(), base: JSON.stringify(general.parts[sub.part]) };
       } else if (drag) {
         drag = dragLift = null;
+        dragTag.classList.add("hidden");
         applyEdit();
       }
     });
@@ -3906,8 +3935,19 @@ Rules:
       moveSub(part, sub, d);
       rebuildGeneral();
       placeSub();
-      const text = document.getElementById("snapNote");
-      if (text) text.textContent = note;
+      // 얼마나 옮겼는지 마우스 옆에 보여 줍니다.
+      const moves = subAxes(part, sub).filter((a) => Math.abs(d[a]) >= 0.005).map((a) => `${"XYZ"[a]} ${d[a] > 0 ? "+" : ""}${Math.round(d[a] * 10) / 10}`);
+      dragTag.textContent = (moves.length ? `${moves.join(" · ")} mm` : "0 mm") + (note ? ` (${note})` : "");
+      dragTag.classList.remove("hidden");
+    });
+    const dragTag = document.createElement("div");
+    dragTag.id = "dragTag";
+    dragTag.className = "pointer-events-none absolute z-20 hidden whitespace-nowrap rounded-full bg-white px-2 py-0.5 font-mono text-[11px] text-[#1d1d1f] shadow-lg";
+    host.appendChild(dragTag);
+    renderer.domElement.addEventListener("pointermove", (e) => {
+      const area = host.getBoundingClientRect();
+      dragTag.style.left = `${Math.min(e.clientX - area.left + 14, area.width - 180)}px`;
+      dragTag.style.top = `${e.clientY - area.top + 14}px`;
     });
     for (const type of ["keydown", "keyup"]) window.addEventListener(type, (e) => { altDown = e.altKey; });
 
@@ -3941,6 +3981,17 @@ Rules:
         // 고른 부품을 한 번 더 누르면 그 모서리나 면을 고릅니다. 선 근처는 부품을 살짝 벗어나 눌러도 됩니다.
         const found = open >= 0 && (i === open || i < 0) ? subAt(open, e.clientX, e.clientY) : null;
         if (found) { clearSub(); sub = found; placeSub(); return fillPartBox(); }
+        // 처음 누를 때도 모서리를 누르면 바로 그 모서리를 고릅니다.
+        const order = i >= 0 ? [i] : general.parts.map((_, n) => n);
+        for (const n of order) {
+          const edge = n === open ? null : subAt(n, e.clientX, e.clientY);
+          if (edge?.kind !== "edge") continue;
+          openPart(n, e.clientX, e.clientY);
+          clearSub();
+          sub = edge;
+          placeSub();
+          return fillPartBox();
+        }
         return i < 0 ? closePart() : openPart(i, e.clientX, e.clientY);
       }
       const edge = edgeAt(e.clientX, e.clientY);
@@ -5214,7 +5265,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 선 추가
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 간편 수정
   </footer>
 </body>
 </html>
