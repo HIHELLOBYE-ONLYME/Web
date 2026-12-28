@@ -196,7 +196,7 @@
             <option value="claude">Claude API (내 키, 유료)</option>
           </select>
           <input id="sizeHint" type="text" placeholder="표에 사이즈가 여러 개면 만들 사이즈 (예: 150A)" aria-label="만들 사이즈" class="w-full rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1.5 text-[11px]" />
-          <input id="claudeKey" type="password" autocomplete="off" placeholder="Claude API 키 붙여넣기 (이 브라우저에만 저장)" aria-label="Claude API 키" class="hidden w-full rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1.5 font-mono text-[11px]" />
+          <input id="claudeKey" type="password" autocomplete="off" placeholder="Claude API 키 또는 내 PC 중계 주소" aria-label="Claude API 키" class="hidden w-full rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1.5 font-mono text-[11px]" />
           <details id="remoteBox">
             <summary class="cursor-pointer text-[11px] text-[#6e6e73]">다른 PC에서 접속할 때</summary>
             <div class="mt-2 space-y-1.5">
@@ -3201,6 +3201,22 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
     showEngine();
     engineSel.addEventListener("change", () => { localStorage.setItem("hyeon_ai_engine", engineSel.value); showEngine(); });
     keyInput.addEventListener("input", () => localStorage.setItem("hyeon_claude_key", keyInput.value.trim()));
+    // 키 대신 내 PC 의 중계 주소(테일스케일)를 쓰면, 키는 내 PC 에만 있고 이 브라우저에는 오지 않습니다.
+    const isRelay = (key) => /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net(:\d+)?\/?$/i.test(key);
+    const claudeOptions = (key) => ({ apiKey: isRelay(key) ? "relay" : key, ...(isRelay(key) ? { baseURL: key.replace(/\/$/, "") } : {}), dangerouslyAllowBrowser: true });
+    const RELAY_DOWN = "본인 PC의 중계 프로그램에 연결하지 못했습니다. 본인 PC가 켜져 있고 중계 창이 열려 있는지, 두 PC 모두 테일스케일에 로그인했는지 확인하세요.";
+    // 설정 파일이 알려 주는 링크(#relay=주소)를 한 번 열면 주소를 기억합니다.
+    {
+      const link = new URLSearchParams(location.hash.slice(1)).get("relay");
+      if (link) {
+        history.replaceState(null, "", location.pathname + location.search);
+        if (isRelay(link) && confirm(`${link}\n\n이 주소의 내 PC를 통해 도면을 해석할까요? 본인 PC 주소가 맞을 때만 확인을 누르세요.`)) {
+          localStorage.setItem("hyeon_claude_key", (keyInput.value = link));
+          localStorage.setItem("hyeon_ai_engine", (engineSel.value = "claude"));
+          showEngine();
+        }
+      }
+    }
     // Claude 의 JSON 스키마는 배열 길이 제한(0, 1개 초과)을 받지 않습니다.
     const claudeSchema = (node) => Array.isArray(node) ? node.map(claudeSchema)
       : node && typeof node === "object"
@@ -3210,7 +3226,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
     // 답과 사용 요금(달러, Claude Opus 5.6: 백만 토큰당 입력 4, 출력 20)을 돌려줍니다.
     async function askClaude(key, prompt, schema, image, signal) {
       const { default: Anthropic } = await import("https://esm.sh/@anthropic-ai/sdk@1.25.0");
-      const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
+      const client = new Anthropic(claudeOptions(key));
       const message = await client.beta.messages.stream({
         model: "claude-opus-5-6",
         max_tokens: 32000,
@@ -3221,7 +3237,9 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           ...[image].flat().map((one) => ({ type: "image", source: { type: "base64", media_type: "image/png", data: one.toDataURL("image/png").split(",")[1] } })),
           { type: "text", text: prompt }
         ] }]
-      }, { signal }).finalMessage();
+      }, { signal }).finalMessage().catch((err) => {
+        throw isRelay(key) && !err.status && !signal?.aborted ? new Error(RELAY_DOWN) : err;
+      });
       const u = message.usage;
       const cost = (u.input_tokens * 4 + u.output_tokens * 20) / 1e6;
       if (message.stop_reason !== "end_turn") throw Object.assign(new Error(`Claude 가 답을 끝내지 못했습니다 (${message.stop_reason}).`), { cost });
@@ -3269,7 +3287,7 @@ Rules:
       out.value = "";
       try {
         const { default: Anthropic } = await import("https://esm.sh/@anthropic-ai/sdk@1.25.0");
-        const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
+        const client = new Anthropic(claudeOptions(key));
         const stream = client.beta.messages.stream({
           model: "claude-opus-5-6",
           max_tokens: 64000,
@@ -3291,8 +3309,8 @@ Rules:
         const u = message.usage, cost = (u.input_tokens * 4 + u.output_tokens * 20) / 1e6;
         status.textContent = `${message.stop_reason === "max_tokens" ? "Cut off at the length limit. " : ""}Cost about $${cost.toFixed(3)}`;
       } catch (err) {
-        if (err.status === 401 && !fileKey) { localStorage.removeItem("hyeon_claude_key"); keyInput.value = ""; field.value = ""; field.classList.remove("hidden"); }
-        status.textContent = prompting.signal.aborted ? "Cancelled." : err.status === 401 ? (fileKey ? "The key in key.txt did not work." : "That API key did not work. Paste it again.") : `Could not generate: ${err.message}`;
+        if (err.status === 401 && !fileKey && !isRelay(claudeKeyNow())) { localStorage.removeItem("hyeon_claude_key"); keyInput.value = ""; field.value = ""; field.classList.remove("hidden"); }
+        status.textContent = prompting.signal.aborted ? "Cancelled." : err.status === 401 ? (fileKey ? "The key in key.txt did not work." : "That API key did not work. Paste it again.") : !err.status && isRelay(fileKey || localStorage.getItem("hyeon_claude_key") || "") ? "Cannot reach the relay on your PC. Check that it is on and both PCs are signed in to Tailscale." : `Could not generate: ${err.message}`;
       } finally {
         clearInterval(timer);
         prompting = null;
@@ -5985,6 +6003,7 @@ Rules:
       if (rootDir) {
         if ((await rootDir.queryPermission(options)) !== "granted" && (await rootDir.requestPermission(options)) !== "granted") return null;
       } else {
+        if (isRelay(keyInput.value.trim())) return null; // 중계로 쓰는 다른 PC 에는 폴더를 묻지 않습니다.
         say("D:\\CLAUDE_WEB 폴더를 고르세요. (Choose the D:\\CLAUDE_WEB folder.)");
         const picked = await window.showDirectoryPicker({ id: "hyeon-root", mode: "readwrite" });
         say("");
@@ -6426,7 +6445,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 합치기·조립 검사
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 테일스케일 중계
   </footer>
 </body>
 </html>
