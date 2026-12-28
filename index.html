@@ -183,6 +183,8 @@
         <button id="analyzeBtn" type="button" class="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0071e3] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[#0062c4] active:scale-95"><span id="analyzeSpinner" class="hidden h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white"></span><span id="analyzeLabel">도면 해석</span></button>
         <div id="analyzeStatus" role="status" class="text-[11px] text-[#6e6e73] empty:hidden"></div>
         <button id="compareOpen" type="button" class="w-full rounded-lg border border-black/15 bg-white px-3 py-1.5 text-xs font-medium hover:bg-black/5 active:scale-95">도면에 3D 겹쳐 보기</button>
+        <button id="cateOpen" type="button" class="w-full rounded-lg border border-black/15 bg-white px-3 py-1.5 text-xs font-medium hover:bg-black/5 active:scale-95">AVEVA 내보내기</button>
+        <div id="catePanel" class="hidden space-y-2 rounded-2xl border border-black/10 bg-white p-3"></div>
 
         <details class="rounded-xl border border-black/10 bg-white p-3 text-xs">
           <summary class="cursor-pointer text-[#6e6e73]">AI 설정</summary>
@@ -709,6 +711,8 @@
       sphere: ["지름"], dish: ["지름", null, "높이"], torus: ["바깥 지름", "단면 지름", null], extrude: [null, null, "두께"], revolve: [], loft: []
     };
     // ---- 읽은 형상 정리: 가는 조각은 빼고, 조금 떨어져 끊긴 봉은 잇습니다. ----
+    // 여덟 꼭짓점이 거의 반듯한 변형 상자인지 봅니다.
+    const squareEnough = (p) => p.profile.every((q) => q.every((v, a) => Math.abs(Math.abs(v) - p.size[a] / 2) <= p.size[a] * 0.03));
     function tidyParts(parts, checks = []) {
       if (parts.length < 2) return parts;
       const boxOf = (p) => partExtent(p);
@@ -724,6 +728,56 @@
         const sliver = sides[2] < span * 0.035 || (p.type === "box" && Math.abs(p.tilt || 0) < 1 && sides[0] < span * 0.015 && sides[1] < span * 0.045);
         return !sliver || inWheel(p) || needed(p);
       });
+      // 겹치거나 맞닿아 한 덩어리를 이루는 상자들(덮개, 끝판, 띠)은 상자 하나로 합칩니다.
+      // 정면에서 본 윤곽에 빈 곳이 적을 때만 합치므로, 요크처럼 가운데가 뚫린 틀은 그대로입니다.
+      // 둘씩만 보면 '넓은 덮개 + 좁은 몸통 둘' 을 놓치므로 셋씩, 그리고 이어진 덩어리 전체도 봅니다.
+      kept = kept.map((p) => (p.type === "hexa" && p.profile.length === 8 && squareEnough(p) ? { ...p, type: "box", profile: [], grid: undefined } : p));
+      const solid = (p) => p.type === "box" && Math.abs(p.tilt || 0) < 1;
+      const volume = (e) => e.reduce((n, [low, , high]) => n * Math.max(0, high - low), 1);
+      const touches = (p, q) => {
+        const u = boxOf(p), v = boxOf(q), gaps = [0, 1, 2].map((a) => Math.max(u[a][0], v[a][0]) - Math.min(u[a][2], v[a][2]));
+        return gaps.filter((g) => g < -0.5).length >= 2 && Math.max(...gaps) <= span * 0.015;
+      };
+      const cover = (boxes) => { // 정면(X-Z)에서 상자들이 덮는 넓이
+        const cuts = (i) => [...new Set(boxes.flatMap((e) => [e[i][0], e[i][2]]))].sort((a, b) => a - b);
+        const xs = cuts(0), zs = cuts(2);
+        let area = 0;
+        for (let i = 0; i + 1 < xs.length; i++) for (let k = 0; k + 1 < zs.length; k++) {
+          const x = (xs[i] + xs[i + 1]) / 2, z = (zs[k] + zs[k + 1]) / 2;
+          if (boxes.some((e) => x > e[0][0] && x < e[0][2] && z > e[2][0] && z < e[2][2])) area += (xs[i + 1] - xs[i]) * (zs[k + 1] - zs[k]);
+        }
+        return area;
+      };
+      const merged = (group) => {
+        const boxes = group.map(boxOf);
+        const all = [0, 1, 2].map((a) => [Math.min(...boxes.map((e) => e[a][0])), 0, Math.max(...boxes.map((e) => e[a][2]))]);
+        const fill = cover(boxes) / ((all[0][2] - all[0][0]) * (all[2][2] - all[2][0]));
+        if (fill < 0.8 || boxes.reduce((n, e) => n + volume(e), 0) < volume(all) * 0.45) return null;
+        const big = group.reduce((best, p) => (volume(boxOf(p)) > volume(boxOf(best)) ? p : best));
+        const joined = { ...big, center: all.map(([low, , high]) => (low + high) / 2), size: all.map(([low, , high]) => high - low), profile: [] };
+        // 합치면 치수 위치가 사라지는 경우에는 그대로 둡니다.
+        const rest = kept.filter((r) => !group.includes(r));
+        if (marks.some(([a, m]) => group.some((p) => holds(p, a, m)) && !holds(joined, a, m) && !rest.some((r) => holds(r, a, m)))) return null;
+        return { group, joined, size: volume(all), fill };
+      };
+      for (;;) {
+        const boxes = kept.filter(solid), next = boxes.map((p) => boxes.filter((q) => q !== p && touches(p, q)));
+        const groups = [];
+        boxes.forEach((p, i) => next[i].forEach((q, n) => {
+          if (boxes.indexOf(q) > i) groups.push([p, q]);
+          for (const r of next[i].slice(n + 1)) groups.push([p, q, r]); // p 에 둘이 붙은 셋
+        }));
+        const seen = new Set();
+        for (const p of boxes) if (!seen.has(p)) { // 이어진 덩어리 전체
+          const chain = [p];
+          seen.add(p);
+          for (let i = 0; i < chain.length; i++) for (const q of next[boxes.indexOf(chain[i])]) if (!seen.has(q)) { seen.add(q); chain.push(q); }
+          if (chain.length > 3) groups.push(chain);
+        }
+        const best = groups.map(merged).filter(Boolean).sort((a, b) => b.group.length - a.group.length || b.fill - a.fill)[0];
+        if (!best) break;
+        kept = [...kept.filter((r) => !best.group.includes(r)), best.joined];
+      }
       // 가늘고 긴 부품의 끝이 바로 앞의 부품에 조금 못 미치면 닿게 늘립니다.
       for (const rod of kept) {
         if (Math.abs(rod.tilt || 0) > 0.5 || !["cylinder", "box"].includes(rod.type)) continue;
@@ -881,16 +935,41 @@
         }
         group.add(mesh);
       });
+      // AVEVA 의 P1, P2, P3 자리를 표시합니다.
+      if (general?.parts.length) {
+        const marks = new THREE.Group(), all = general.parts.map((p) => partExtent(p));
+        const reach = Math.max(...[0, 1, 2].map((i) => Math.max(...all.map((e) => e[i][2])) - Math.min(...all.map((e) => e[i][0]))));
+        for (const pt of catePoints(cateForm(general.parts))) {
+          const end = new THREE.Vector3(...pt.at).addScaledVector(new THREE.Vector3(...pt.way), reach * 0.07);
+          marks.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...pt.at), end]), new THREE.LineBasicMaterial({ color: 0x0a84ff, depthTest: false })));
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 64;
+          const g = canvas.getContext("2d");
+          g.fillStyle = "#0a84ff";
+          g.beginPath(); g.arc(32, 32, 30, 0, 7); g.fill();
+          g.fillStyle = "#fff"; g.font = "600 28px -apple-system, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+          g.fillText(`P${pt.n}`, 32, 34);
+          const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), depthTest: false }));
+          tag.position.copy(end);
+          tag.scale.set(reach * 0.055, reach * 0.055, 1);
+          tag.renderOrder = 8;
+          marks.add(tag);
+        }
+        group.add(marks);
+      }
       group.rotation.x = -Math.PI / 2; // 도면의 위(Z)가 화면의 위가 되게
       group.updateMatrixWorld(true);
-      const low = new THREE.Box3().setFromObject(group).min.y;
+      const floor = new THREE.Box3();
+      group.children.filter((m) => m.isMesh).forEach((m) => floor.expandByObject(m));
+      const low = floor.min.y;
       if (Number.isFinite(low)) group.position.y = dragLift ?? -low; // 바닥에 올려놓습니다.
       return group;
     }
     // 바닥에 올려놓고 전체가 보이게 카메라를 맞춥니다.
     function frameGeneral() {
       meshGroup.updateMatrixWorld(true);
-      const box3 = new THREE.Box3().setFromObject(meshGroup);
+      const box3 = new THREE.Box3();
+      meshGroup.children.filter((m) => m.isMesh).forEach((m) => box3.expandByObject(m));
       if (box3.isEmpty()) return;
       const size = box3.getSize(new THREE.Vector3()), mid = box3.getCenter(new THREE.Vector3());
       const span = Math.max(size.x, size.y, size.z);
@@ -901,7 +980,7 @@
     // 부품마다 치수와 위치를 고칠 수 있습니다. 칸을 누르면 그 부품이 노랗게 보입니다.
     function showGeneralFields() {
       const list = document.getElementById("generalFields");
-      const height = () => new THREE.Box3().setFromObject(meshGroup).getSize(new THREE.Vector3()).y;
+      const height = () => meshGroup.children.filter((m) => m.isMesh).reduce((b, m) => b.expandByObject(m), new THREE.Box3()).getSize(new THREE.Vector3()).y;
       const whole = document.createElement("label");
       whole.className = "flex items-center justify-between gap-2 font-medium";
       const total = document.createElement("input");
@@ -2206,7 +2285,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         // 도면의 치수선에 표 값을 연결해 위치와 크기를 mm 로 고정합니다.
         const anchored = await anchorParts(region, [left, top, right, floor], boxes, parts, traced.origin).catch((err) => (console.warn(err), null));
         if (anchored) parts = cleanParts(anchored.parts);
-        parts = tidyParts(parts);
+        parts = cateForm(tidyParts(parts));
         clearResult();
         general = { views: "도면 선", parts };
         shapeSel.value = "general";
@@ -2647,6 +2726,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         origin: object({ front_x: number, base_z: number, side_x: number, side_front: { type: "string", enum: ["left", "right"] } }),
         dimensions: list(object({ letter: text, value: number, meaning: text, direction: { type: "string", enum: ["x", "y", "z", "none"] }, span: number, ends: list(number) })),
         parts: list(object({ name: text, type: { type: "string", enum: ["box", "cylinder", "cone", "dish", "torus"] }, axis: { type: "string", enum: ["x", "y", "z"] }, rect: list(number), depth: list(number), taper: list(number), tilt: number })),
+        table: object({ letters: list(text), rows: list(object({ size: text, dn: number, weight: number, values: list(number) })) }),
         note: text
       });
       const prompt = "You read a mechanical equipment drawing (often a catalogue page) so that a program can build its 3D model for a marine CAD catalogue (AVEVA Marine). Positions and stated dimensions must be right.\n" +
@@ -2665,13 +2745,14 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         "A merged table cell applies to every row it spans. A dash means it does not exist. If there are drawings of several variants, model the one whose table you use. Say which row in size_used. " +
         "direction: x = horizontal in the front view, z = vertical, y = horizontal in the side view (depth). span = the #n of its line. If the line is visible but not numbered, span = -1 and ends = its two pixel ends along that direction; otherwise ends = []. " +
         "Use direction none for what the shape cannot show (bolt circles, bolt holes, counts, threads, weights, a part that is not drawn). If the same letter is drawn twice (horizontal and vertical), list it twice.\n" +
+        "table: copy the whole dimension table of this product: letters = the dimension letters of its columns, one row per size with the size text, dn = nominal bore in mm (80A = 80), weight in kg (0 if none) and values in the order of letters (0 where a cell is a dash). No table: empty lists.\n" +
         "3. parts: build the whole product from box, cylinder, cone, dish (domed cap) and torus (handwheel rim). axis is the part's own axis (x, y = toward the viewer, z). " +
         "rect = [left, top, right, bottom] in front view pixels (for axis y the bounding square of the circle). Where a dimension ends on a part's face, put that edge exactly on the dimension line's end pixel. " +
         "depth = [from, to] in pixels measured from the main vertical axis of the side view (negative = left of it); for a box or axis y give it from the side view, or estimate it in the same pixel scale, negative = toward the viewer; [] means a round part centred on the axis. " +
         "taper: cone [diameter at the low end, diameter at the high end] in pixels, dish [0 pointing +axis or 1 pointing -axis], torus [tube diameter in pixels], otherwise []. " +
         "tilt: 0 except for inclined parts (Y-type angle valve bonnet and actuator); then rect is the part as if it stood upright around its real centre (width = diameter, height = length) and tilt is degrees, positive turns the top to the right.\n" +
         "Rules: main bodies, flanges with visible thickness, necks, yokes (a frame joined top and bottom, open in the middle, with a cylinder inside), actuator housings with their steps, covers and handwheels must all appear; connected parts touch. " +
-        "Accuracy priority: the large items (main body, flanges, bonnet, yoke, actuator housing, handwheel, main stems and rods) decide whether the model is usable. Draw them first and take every edge of their rect carefully from the drawing lines, at the right position and size. Small accessories only need to be roughly right. Keep medium detail: leave out bolts, nuts, minor holes and ribs, and also thin strips, scale or indicator plates, small brackets, levers, tubing and anything smaller than about 1/25 of the product; fill flange bores. A rod and the boss or collar it goes into must touch with no gap, even where another part is drawn in front of them. Each small side-mounted device (positioner, regulator, gauges) is one box. Part names in Korean.\n" +
+        "Accuracy priority: the large items (main body, flanges, bonnet, yoke, actuator housing, handwheel, main stems and rods) decide whether the model is usable. Draw them first and take every edge of their rect carefully from the drawing lines, at the right position and size. Small accessories only need to be roughly right. Keep medium detail: leave out bolts, nuts, minor holes and ribs, and also thin strips, scale or indicator plates, small brackets, levers, tubing and anything smaller than about 1/25 of the product; fill flange bores. A box-shaped housing with its end covers, lids, bands and the pieces stacked against it is ONE box, never several slabs. A rod and the boss or collar it goes into must touch with no gap, even where another part is drawn in front of them. Each small side-mounted device (positioner, regulator, gauges) is one box. Part names in Korean.\n" +
         "In note, say in Korean what you could not read or had to assume, including which dimensions you left out and why.\n" +
         (learnedText ? "Notes from the user about earlier drawings (follow them where they apply):\n" + learnedText + "\n" : "") +
         "The PDF text below uses page positions, not image pixels; use it only to read values." + words;
@@ -2735,7 +2816,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           "Coordinates in mm: X to the right in the first front view, Y depth (negative = toward the viewer of that view), Z up. The origin is where the main vertical axis meets the pipe or flange centre line, or the bottom if there is none.\n" +
           "Read the pipe axis from the views (the view that shows the bore face-on looks along the pipe). Sizes that are not written: measure them from the drawing using the scale that the written dimensions give.\n" +
           "Rules: main bodies, flanges with visible thickness, necks, yokes (a frame joined top and bottom, open in the middle, with a cylinder inside), actuator housings with their steps, covers and handwheels (torus, hub and spokes) must all appear. " +
-          "Accuracy priority: the large items (main body, flanges, bonnet, yoke, actuator housing, handwheel, main stems and rods) decide whether the model is usable. Draw them first and take every edge of their rect carefully from the drawing lines, at the right position and size. Small accessories only need to be roughly right. Connected parts touch with no gap. Keep medium detail: leave out bolts, nuts, minor holes, ribs, thin strips, indicator plates, small brackets and tubing. Each small side-mounted device (positioner, regulator, gauges) is one box. Part names in Korean.\n" +
+          "Accuracy priority: the large items (main body, flanges, bonnet, yoke, actuator housing, handwheel, main stems and rods) decide whether the model is usable. Draw them first and take every edge of their rect carefully from the drawing lines, at the right position and size. Small accessories only need to be roughly right. Connected parts touch with no gap. Keep medium detail: leave out bolts, nuts, minor holes, ribs, thin strips, indicator plates, small brackets and tubing. A housing with its covers and bands is one box, never several slabs. Each small side-mounted device (positioner, regulator, gauges) is one box. Part names in Korean.\n" +
           "Use every view: a shape that is round in one view is a cylinder, dish or torus even if another view shows a rectangle. A pneumatic diaphragm actuator is a wide flat cylinder with a joint rim (a slightly larger thin cylinder). " +
           "A rack-and-pinion or scotch-yoke actuator is a horizontal body with end caps along one axis and a shaft boss. A pipe flange is a thin wide cylinder; a tri-clamp end is a thin ferrule disc.\n" +
           "4. For each written dimension that the shape can show (not bolt holes or counts), add a check: the axis and the two model coordinates it spans, with part faces or centres exactly on both.\n" +
@@ -2752,7 +2833,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           cost += answer.cost;
           const data = answer.data;
           const read = byLines ? partsFromPixels(data, marked.spans, marked.centres) : { parts: cleanParts(data.parts), checks: data.checks };
-          const checks = read.checks, parts = tidyParts(read.parts, checks);
+          const checks = read.checks, parts = cateForm(tidyParts(read.parts, checks));
           if (!parts.length) throw new Error("형상을 읽지 못했습니다.");
           const check = checkDimensions(parts, data.dimensions, checks);
           if (byLines) for (const d of data.dimensions) // 형상에 있어야 하는데 연결이 잘못된 치수도 다시 묻습니다.
@@ -2776,7 +2857,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         }
         const { data, parts, checks, check } = best;
         clearResult();
-        general = { views: `${data.equipment} · ${data.size_used} · ${data.note}`, parts, dimensions: data.dimensions, checks };
+        general = { views: `${data.equipment} · ${data.size_used} · ${data.note}`, parts, dimensions: data.dimensions, checks, table: data.table, equipment: data.equipment, sizeUsed: data.size_used };
         shapeSel.value = "general";
         buildMesh();
         frameGeneral();
@@ -3260,7 +3341,7 @@ Rules:
                 width: range, height: range, depth: range, d: { type: "number" }, profile: { type: "array", items: { type: "array", items: { type: "number" } } }
               }) }
             }), small, { num_ctx: 16384, num_predict: 6000 });
-          const parts = tidyParts(cleanParts(fromExtents(drawn.parts)));
+          const parts = cateForm(tidyParts(cleanParts(fromExtents(drawn.parts))));
           if (!parts.length) throw new Error("형상을 읽지 못했습니다. 다시 누르거나 다른 AI 를 골라 주세요.");
           general = { views: String(drawn.views || ""), parts };
           shapeSel.value = "general";
@@ -3494,6 +3575,392 @@ Rules:
         return !hit || hit.distance > distance - Math.max(1.2, distance * 0.012);
       })?.edge || null;
     }
+
+    // ---- AVEVA Marine (Paragon) CATE 매크로 내보내기 ----
+    // 화면의 도형과 파일의 도형이 같아지게, 읽은 형상을 CATE 에 있는 도형 꼴로 먼저 맞춥니다.
+    function cateForm(list) {
+      let parts = list.map((p) => ({ ...p, center: [...p.center], size: [...p.size] }));
+      parts = parts.flatMap((p) => {
+        const at = "xyz".indexOf(p.axis);
+        // 핸들휠은 고리와 살 대신 얇은 원판 하나로 그립니다.
+        if (p.type === "torus") return [{ ...p, type: "cylinder", size: [p.size[0], 0, p.size[1]] }];
+        if (p.type === "cylinder") return [{ ...p, size: [p.size[0], 0, p.size[2]] }];
+        // 회전 윤곽은 SREV 대신 원통·원뿔을 이어 붙입니다.
+        if (p.type === "revolve" || p.type === "loft") {
+          const rows = p.type === "loft" ? p.profile.map(([h, a, b = a]) => [h, (a + b) / 2]) : p.profile.map(([r, h]) => [h, r]);
+          const levels = [...new Set(rows.map(([h]) => h))].sort((a, b) => a - b);
+          const radius = (h) => Math.max(...rows.filter((r) => r[0] === h).map((r) => r[1]));
+          const axis = p.type === "loft" ? "z" : p.axis, i = "xyz".indexOf(axis);
+          return levels.slice(1).map((top, n) => {
+            const low = levels[n], a = radius(low) * 2, b = radius(top) * 2, center = [...p.center];
+            center[i] += (low + top) / 2;
+            return { name: p.name, type: Math.abs(a - b) < 0.5 ? "cylinder" : "cone", axis, center, size: Math.abs(a - b) < 0.5 ? [a, 0, top - low] : [a, b, top - low], tilt: p.tilt || 0, profile: [] };
+          }).filter((q) => q.size[2] > 0.1 && Math.max(q.size[0], q.size[1]) > 0.1);
+        }
+        return [p];
+      });
+      // 굵기와 축이 같고 이어지는 원통은 하나로 합칩니다.
+      for (let again = true; again;) {
+        again = false;
+        for (let i = 0; i < parts.length && !again; i++) for (let j = i + 1; j < parts.length && !again; j++) {
+          const [p, q] = [parts[i], parts[j]], a = "xyz".indexOf(p.axis);
+          if (p.type !== "cylinder" || q.type !== "cylinder" || p.axis !== q.axis || p.tilt || q.tilt || Math.abs(p.size[0] - q.size[0]) > 0.5) continue;
+          if ([0, 1, 2].some((k) => k !== a && Math.abs(p.center[k] - q.center[k]) > 0.5)) continue;
+          const lo = [p, q].map((r) => r.center[a] - r.size[2] / 2), hi = [p, q].map((r) => r.center[a] + r.size[2] / 2);
+          if (Math.max(...lo) - Math.min(...hi) > 0.6) continue;
+          const center = [...p.center];
+          center[a] = (Math.min(...lo) + Math.max(...hi)) / 2;
+          parts[i] = { ...p, center, size: [p.size[0], 0, Math.max(...hi) - Math.min(...lo)] };
+          parts.splice(j, 1);
+          again = true;
+        }
+      }
+      return parts;
+    }
+    // P1(들어오는 끝, -X), P2(나가는 끝, +X), P3(위 꼭대기). 배관이 지나는 X 축 원통이 없으면 P1, P2 는 만들지 않습니다.
+    function catePoints(parts) {
+      const span = (p, i) => partExtent(p)[i];
+      const onAxis = (p, i) => [0, 1, 2].every((k) => k === i || Math.abs(p.center[k]) <= 1.5);
+      const pipe = parts.filter((p) => p.axis === "x" && (p.type === "cylinder" || p.type === "cone") && onAxis(p, 0));
+      const points = [];
+      const low = Math.min(...pipe.map((p) => span(p, 0)[0])), high = Math.max(...pipe.map((p) => span(p, 0)[2]));
+      if (pipe.length && low < -1) points.push({ n: 1, at: [low, 0, 0], way: [-1, 0, 0] });
+      if (pipe.length && high > 1) points.push({ n: 2, at: [high, 0, 0], way: [1, 0, 0] });
+      const top = Math.max(...parts.map((p) => span(p, 2)[2]));
+      if (top > 1) points.push({ n: 3, at: [0, 0, top], way: [0, 0, 1] });
+      return points;
+    }
+    // 값을 PARAM 의 식으로: {0 이 아닌 계수만}. 비율은 0.05 의 배수, PARAM 은 한두 개.
+    const exprValue = (e, P) => Object.entries(e).reduce((n, [i, k]) => n + k * P[i], 0);
+    const exprAdd = (a, b, sign = 1) => {
+      const out = { ...a };
+      for (const [i, k] of Object.entries(b)) out[i] = Math.round(((out[i] || 0) + sign * k) * 100) / 100;
+      for (const i of Object.keys(out)) if (!out[i]) delete out[i];
+      return out;
+    };
+    const exprScale = (e, k) => Object.fromEntries(Object.entries(e).map(([i, v]) => [i, Math.round(v * k * 100) / 100]));
+    function exprText(e) {
+      const terms = Object.entries(e).sort(([, a], [, b]) => (b > 0) - (a > 0));
+      if (!terms.length) return "0";
+      return "( " + terms.map(([i, k], n) => {
+        const body = `PARAM[${i}]` + (Math.abs(k) === 1 ? "" : ` * ${Math.abs(k)}`);
+        return n ? `${k < 0 ? "-" : "+"} ${body}` : k < 0 ? `- ${body}` : body;
+      }).join(" ") + " )";
+    }
+    function exprFit(v, P, ids) {
+      if (Math.abs(v) < 0.6) return {};
+      const step = (x) => Math.round(Math.round(x * 20) * 5) / 100;
+      const rough = (k) => (Math.abs((k * 10) % 1) > 0.01 ? 0.15 : 0); // 0.05 단위보다 0.1 단위를 씁니다.
+      let best = null;
+      const near = Math.max(0.8, Math.abs(v) * 0.008); // 이 안에 들면 식이 단순한 쪽을 고릅니다.
+      const offer = (e, cost) => {
+        const error = Math.abs(exprValue(e, P) - v), score = error <= near ? cost + error * 0.2 : 100 + error;
+        if (Object.keys(e).length && (!best || score < best.score)) best = { e, score, error };
+      };
+      for (const i of ids) {
+        const k = step(v / P[i]);
+        if (k && Math.abs(k) <= 4) offer({ [i]: k }, rough(k) + (Math.abs(k) > 1.2 ? Math.abs(k) * 0.4 : 0));
+      }
+      if (!best || best.error > near || best.score > 0.6)
+        for (const i of ids) for (const j of ids) {
+          if (i === j) continue;
+          for (let n = -30; n <= 30; n++) {
+            const a = n / 20, b = step((v - a * P[i]) / P[j]);
+            if (a && b && Math.abs(b) <= 1.5) offer({ [i]: a, [j]: b }, 0.8 + rough(a) + rough(b) + (Math.abs(a) + Math.abs(b)) * 0.1);
+          }
+        }
+      return best ? best.e : {};
+    }
+    const CATE_PARTS = [["플랜지", "FLANGE"], ["덮개", "COVER"], ["커버", "COVER"], ["캡", "CAP"], ["보닛", "BONNET"], ["글랜드", "GLAND"], ["몸통", "BODY"], ["밸브", "BODY"], ["목", "NECK"], ["스템", "STEM"], ["축", "STEM"],
+      ["핸들", "WHEEL"], ["손잡이", "GRIP"], ["레버", "LEVER"], ["구동", "ACT"], ["액추", "ACT"], ["실린더", "CYL"], ["포지셔너", "POSITIONER"], ["레귤", "REGULATOR"], ["게이지", "GAUGE"], ["기어", "GEARBOX"], ["모터", "MOTOR"],
+      ["요크", "YOKE"], ["다이어프램", "DIAPHRAGM"], ["봉", "ROD"], ["판", "PLATE"], ["받침", "BASE"], ["러그", "LUG"], ["디스크", "DISC"], ["상자", "BOX"], ["박스", "BOX"]];
+    const asciiText = (s) => String(s || "").replace(/[^\x20-\x7e]/g, " ").replace(/'/g, " ").replace(/\s+/g, " ").trim();
+    // 표의 크기마다 PARAM 값. 표가 없으면 지금 읽은 한 크기입니다.
+    function cateSizes(model, letters, options) {
+      const value = (letter) => model.dimensions.find((d) => d.letter === letter && d.value > 0)?.value;
+      const table = model.table;
+      const rows = table?.rows?.length && letters.every((l) => table.letters.includes(l))
+        ? table.rows.filter((r) => r.dn > 0 && letters.every((l) => r.values[table.letters.indexOf(l)] > 0))
+        : [];
+      const one = { dn: options.dn, size: options.size, weight: options.weight, values: letters.map(value) };
+      if (!rows.length) return [one];
+      return rows.map((r) => ({ dn: r.dn, size: r.size, weight: r.weight || 0, values: letters.map((l) => r.values[table.letters.indexOf(l)]) }));
+    }
+    function cateModel(model, options) {
+      const parts = cateForm(model.parts), warnings = [];
+      // 스핀들이 없는 체크 밸브는 P3 을 만들지 않습니다.
+      const points = catePoints(parts).filter((pt) => pt.n !== 3 || options.skey !== "VCFL");
+      // ---- PARAM: 1 보어, 2 연결 형식, 3 부터 도면 치수, 맨 끝 무게 ----
+      let names = [];
+      for (const c of model.checks || []) if (!names.some((n) => n.letter === c.letter) && model.dimensions?.some((d) => d.letter === c.letter && d.value > 0))
+        names.push({ letter: c.letter, value: model.dimensions.find((d) => d.letter === c.letter && d.value > 0).value, meaning: model.dimensions.find((d) => d.letter === c.letter).meaning });
+      const measured = !names.length;
+      if (measured) { // 도면 치수가 없는 모델(직접 만든 것 등)은 전체 크기를 잽니다.
+        const reach = (i) => Math.round((Math.max(...parts.map((p) => partExtent(p)[i][2])) - Math.min(...parts.map((p) => partExtent(p)[i][0]))) * 10) / 10;
+        names = [["W", reach(0), "OVERALL WIDTH"], ["D", reach(1), "OVERALL DEPTH"], ["H", reach(2), "OVERALL HEIGHT"]].map(([letter, value, meaning]) => ({ letter, value, meaning }));
+        model = { ...model, table: null, dimensions: names };
+        warnings.push("도면 치수가 없어 전체 폭·깊이·높이를 PARAM 으로 썼습니다");
+      }
+      const P = {};
+      names.forEach((n, k) => (P[k + 3] = n.value));
+      const ids = names.map((_, k) => k + 3);
+      // 치수 위치는 식이 정확하게 떨어지도록 먼저 정합니다 (0 에서 시작해 치수를 따라 퍼뜨립니다).
+      const anchors = [0, 1, 2].map(() => [{ v: 0, e: {} }]);
+      const near = (i, v, tol = 0.6) => anchors[i].find((a) => Math.abs(a.v - v) <= tol);
+      for (let again = true; again;) {
+        again = false;
+        for (const c of measured ? [] : model.checks) {
+          const i = "xyz".indexOf(c.axis), id = names.findIndex((n) => n.letter === c.letter) + 3;
+          if (i < 0 || id < 3 || Math.abs(Math.abs(c.to - c.from) - P[id]) > Math.max(1, P[id] * 0.005)) continue;
+          const [lo, hi] = [c.from, c.to].sort((a, b) => a - b);
+          const a = near(i, lo), b = near(i, hi);
+          if (!a && !b && Math.abs(lo + hi) <= 1) { anchors[i].push({ v: lo, e: { [id]: -0.5 } }, { v: hi, e: { [id]: 0.5 } }); again = true; }
+          else if (a && !b) { anchors[i].push({ v: hi, e: exprAdd(a.e, { [id]: 1 }) }); again = true; }
+          else if (b && !a) { anchors[i].push({ v: lo, e: exprAdd(b.e, { [id]: 1 }, -1) }); again = true; }
+        }
+      }
+      // 같은 위치는 언제나 같은 식이 되게 기억해, 맞닿은 면이 모든 크기에서 붙어 있게 합니다.
+      const pos = (i, v) => {
+        const hit = near(i, v);
+        if (hit) return hit.e;
+        const mirror = near(i, -v, 0.3);
+        const e = mirror && i < 2 ? exprScale(mirror.e, -1) : exprFit(v, P, ids);
+        anchors[i].push({ v, e });
+        return e;
+      };
+      const widths = [];
+      const width = (d) => {
+        const hit = widths.find((w) => Math.abs(w.v - d) <= 0.6);
+        if (hit) return hit.e;
+        const same = ids.find((i) => Math.abs(P[i] - d) <= 0.6);
+        const e = same ? { [same]: 1 } : exprFit(d, P, ids);
+        widths.push({ v: d, e });
+        return e;
+      };
+      // ---- P-point ----
+      const ptse = [], geometry = [], used = new Set(), shapes = [];
+      const P123 = {};
+      for (const pt of points) {
+        const i = pt.way.findIndex((w) => w), dist = exprScale(pos(i, pt.at[i]), pt.way[i]);
+        P123[pt.n] = { expr: pos(i, pt.at[i]), dist };
+        ptse.push(["NEW PTAX", `NUMB ${pt.n}`, `PAXI ${["X", "Y", "Z"][i] === "X" && pt.way[0] < 0 ? "-X" : "XYZ"[i]}`, `PDIS ${exprText(dist)}`,
+          pt.n === 3 ? "PBOR 0" : "PBOR ( PARAM[1] )", pt.n === 3 ? "PCON NULL" : "PCON ( PARAM[2] )", "END"].join("\n"));
+      }
+      // 축에서 벗어난 도형은 좌표를 가진 방향점(PTCA)에 묶습니다.
+      const extra = new Map();
+      const station = (xyz, way) => {
+        const text = [...xyz.map(exprText), way].join("|");
+        if (!extra.has(text)) {
+          const n = 20 + extra.size;
+          extra.set(text, n);
+          ptse.push(["NEW PTCA", `NUMB ${n}`, "PCON 0", "PBOR 0", `PX ${exprText(xyz[0])}`, `PY ${exprText(xyz[1])}`, `PZ ${exprText(xyz[2])}`, `PTCDI ${way}`, "END"].join("\n"));
+        }
+        return "P" + extra.get(text);
+      };
+      const count = {};
+      const nameOf = (p) => {
+        const key = CATE_PARTS.find(([k]) => p.name.includes(k))?.[1] || asciiText(p.name).toUpperCase().replace(/[^A-Z0-9]+/g, "") || "PART";
+        count[key] = (count[key] || 0) + 1;
+        return `${key}${count[key]}`;
+      };
+      const dirWord = (i, sign = 1) => (sign < 0 ? "-" : "") + "XYZ"[i];
+      const tiltWay = (tilt) => `Z ( ${Math.round(Math.abs(tilt) * 10) / 10} ) ${tilt > 0 ? "X" : "-X"}`;
+      const top = P123[3] ? exprValue(P123[3].expr, P) : null;
+      const block = (kind, name, lines) => geometry.push([`NEW ${kind} /${options.name}/GMSE/${name}`, "TUFL TRUE", ...lines, "END"].join("\n"));
+      // 돌출: 윤곽 점(u, v)을 두 축에 두고 셋째 축 방향으로 민 것
+      const sweep = (name, paax, pbax, offset, height, outline, base = ["PX 0", "PY 0"]) =>
+        block("SEXT", name, [...base, `PZ ${exprText(offset)}`, `PAAX ${paax}`, `PBAX ${pbax}`, `PHEI ${exprText(height)}`, "NEW SLOO",
+          ...outline.flatMap(([u, v]) => ["NEW SVER", `PX ${exprText(u)}`, `PY ${exprText(v)}`, "END"]), "END"]);
+      for (const p of parts) {
+        const name = nameOf(p), tilt = p.tilt || 0, ext = partExtent(p);
+        if (p.type === "cylinder" || p.type === "cone" || p.type === "dish") {
+          const a = "xyz".indexOf(p.axis), length = p.size[2], cross = [0, 1, 2].filter((i) => i !== a);
+          const lo = p.center[a] - length / 2, hi = lo + length;
+          const onAxis = cross.every((i) => Math.abs(p.center[i]) <= 1);
+          const upsideDown = p.type === "dish" && p.size[1] === 1;
+          let paxi, from, to; // from, to: 그 원점에서 잰 시작과 끝
+          if (tilt) { // 기운 도형: 아랫면 가운데에 방향점을 둡니다.
+            const rad = (tilt * Math.PI) / 180, base = [p.center[0] - Math.sin(rad) * (length / 2), p.center[1], p.center[2] - Math.cos(rad) * (length / 2)];
+            paxi = station(base.map((v, i) => pos(i, v)), tiltWay(tilt));
+            [from, to] = [{}, width(length)];
+          } else if (onAxis && a === 0 && P123[1] && hi <= 0.6) { paxi = "-P1"; from = exprAdd(pos(0, lo), P123[1].expr, -1); to = exprAdd(pos(0, hi), P123[1].expr, -1); }
+          else if (onAxis && a === 0 && P123[2] && lo >= -0.6) { paxi = "-P2"; from = exprAdd(P123[2].expr, pos(0, hi), -1); to = exprAdd(P123[2].expr, pos(0, lo), -1); }
+          else if (onAxis && a === 2 && top !== null && p.center[2] > top * 0.65) { paxi = "-P3"; from = exprAdd(P123[3].expr, pos(2, hi), -1); to = exprAdd(P123[3].expr, pos(2, lo), -1); }
+          else if (onAxis) { paxi = dirWord(a); from = pos(a, lo); to = pos(a, hi); }
+          else {
+            const base = [0, 1, 2].map((i) => (i === a ? pos(a, lo) : pos(i, p.center[i])));
+            paxi = station(base, dirWord(a));
+            [from, to] = [{}, exprAdd(pos(a, hi), pos(a, lo), -1)];
+          }
+          const long = exprAdd(to, from, -1);
+          const forward = paxi === "-P1" ? 1 : paxi.startsWith("-") ? -1 : 1; // 이 방향이 + 축인지
+          if (p.type === "cylinder") block("SCYL", name, [`PAXI ${paxi}`, `PDIS ${exprText(from)}`, `PHEI ${exprText(long)}`, `PDIA ${exprText(width(p.size[0]))}`]);
+          else if (p.type === "dish") {
+            const same = forward === (upsideDown ? -1 : 1);
+            const way = same ? paxi : paxi.startsWith("-") ? paxi.slice(1) : "-" + paxi;
+            block("SDSH", name, [`PAXI ${way}`, `PDIS ${exprText(same ? from : exprScale(to, -1))}`, `PDIA ${exprText(width(p.size[0]))}`, `PHEI ${exprText(long)}`, "PRAD 0"]);
+          } else {
+            const flip = forward < 0; // 방향이 거꾸로면 아랫면과 윗면 지름이 바뀝니다.
+            block("LSNO", name, [`PAAX ${paxi}`, `PBAX ${a === 0 ? "Z" : "X"}`, `PBDI ${exprText(from)}`, `PTDI ${exprText(to)}`,
+              `PBDM ${exprText(width(p.size[flip ? 1 : 0]))}`, `PTDM ${exprText(width(p.size[flip ? 0 : 1]))}`, "POFF 0"]);
+          }
+          shapes.push({ name, part: p });
+        } else if (p.type === "sphere") {
+          const onAxis = Math.abs(p.center[0]) <= 1 && Math.abs(p.center[1]) <= 1;
+          const way = onAxis ? "Z" : station([0, 1, 2].map((i) => pos(i, p.center[i])), "Z");
+          block("SSPH", name, [`PAXI ${way}`, `PDIS ${onAxis ? exprText(pos(2, p.center[2])) : "0"}`, `PDIA ${exprText(width(p.size[0]))}`]);
+          shapes.push({ name, part: p });
+        } else if (p.type === "box" && !tilt) {
+          const [x, y, z] = [0, 1, 2].map((i) => [pos(i, ext[i][0]), pos(i, ext[i][2])]);
+          const size = [x, y, z].map(([a, b]) => exprAdd(b, a, -1));
+          const onTop = top !== null && Math.abs(p.center[0]) <= 1 && p.center[2] > top * 0.65;
+          if (onTop) { // 꼭대기 쪽 상자는 P3 을 따라 움직이게 돌출로 만듭니다.
+            const down = [exprAdd(z[0], P123[3].expr, -1), exprAdd(z[1], P123[3].expr, -1)];
+            sweep(name, "P3", "X", y[0], size[1], [[down[0], x[0]], [down[1], x[0]], [down[1], x[1]], [down[0], x[1]]]);
+          } else {
+            const mid = [x, y, z].map(([a, b]) => exprScale(exprAdd(a, b), 0.5));
+            // 가운데가 0.05 단위의 식이 아니면, 면 위치를 그대로 쓰는 돌출로 그려 틈이 생기지 않게 합니다.
+            if (mid.every((m) => Object.values(m).every((k) => Math.abs(k * 20 - Math.round(k * 20)) < 0.01)))
+              block("SBOX", name, [`PX ${exprText(mid[0])}`, `PY ${exprText(mid[1])}`, `PZ ${exprText(mid[2])}`, `PXLE ${exprText(size[0])}`, `PYLE ${exprText(size[1])}`, `PZLE ${exprText(size[2])}`]);
+            else sweep(name, "X", "Y", z[0], size[2], [[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]]);
+          }
+          shapes.push({ name, part: p });
+        } else { // 윤곽이 있는 판: 기운 상자, 변형 상자, 도면에서 딴 윤곽
+          let along = 1, outline = null; // along = 미는 축
+          if (p.type === "box") {
+            const [w, , h] = p.size, rad = (tilt * Math.PI) / 180;
+            outline = [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]].map(([x, z]) => [p.center[0] + x * Math.cos(rad) + z * Math.sin(rad), p.center[2] - x * Math.sin(rad) + z * Math.cos(rad)]);
+          } else if (p.type === "extrude") {
+            along = "xyz".indexOf(p.axis);
+            const uv = { z: [0, 1], x: [1, 2], y: [0, 2] }[p.axis];
+            outline = p.profile.map(([u, v]) => [p.center[uv[0]] + u, p.center[uv[1]] + v]);
+          } else if (p.type === "hexa") {
+            const [nx, ny, nz] = p.grid || [2, 2, 2], n = [nx, ny, nz];
+            const at = (i) => p.profile[i[0] + nx * (i[1] + ny * i[2])];
+            for (const k of [1, 0, 2]) { // 한 방향으로 같은 단면이면 돌출로 그릴 수 있습니다.
+              const [u, v] = [0, 1, 2].filter((i) => i !== k);
+              const flat = p.profile.every((q, m) => {
+                const i = [m % nx, Math.floor(m / nx) % ny, Math.floor(m / nx / ny)], first = [...i];
+                first[k] = 0;
+                return Math.abs(q[u] - at(first)[u]) < 0.6 && Math.abs(q[v] - at(first)[v]) < 0.6;
+              });
+              if (!flat) continue;
+              const ring = [];
+              const push = (i, j) => { const index = [0, 0, 0]; index[u] = i; index[v] = j; const q = at(index); ring.push([p.center[u] + q[u], p.center[v] + q[v]]); };
+              for (let i = 0; i < n[u]; i++) push(i, 0);
+              for (let j = 1; j < n[v]; j++) push(n[u] - 1, j);
+              for (let i = n[u] - 2; i >= 0; i--) push(i, n[v] - 1);
+              for (let j = n[v] - 2; j > 0; j--) push(0, j);
+              along = k;
+              outline = ring;
+              break;
+            }
+          }
+          if (!outline) {
+            warnings.push(`${p.name}: 비틀린 모양이라 감싸는 상자로 넣었습니다`);
+            const mid = [0, 1, 2].map((i) => (ext[i][0] + ext[i][2]) / 2);
+            block("SBOX", name, [`PX ${exprText(pos(0, mid[0]))}`, `PY ${exprText(pos(1, mid[1]))}`, `PZ ${exprText(pos(2, mid[2]))}`, `PXLE ${exprText(width(ext[0][2] - ext[0][0]))}`, `PYLE ${exprText(width(ext[1][2] - ext[1][0]))}`, `PZLE ${exprText(width(ext[2][2] - ext[2][0]))}`]);
+          } else {
+            const [u, v] = [0, 1, 2].filter((i) => i !== along);
+            const thick = p.type === "box" ? p.size[1] : p.type === "extrude" ? p.size[2] : ext[along][2] - ext[along][0];
+            const lo = p.center[along] - thick / 2;
+            const a = pos(along, lo), b = pos(along, lo + thick);
+            // PAAX 에서 PBAX 로 돌린 방향으로 밉니다: X×Z = -Y, X×Y = Z, Y×Z = X
+            const back = along === 1;
+            sweep(name, "XYZ"[u], "XYZ"[v], back ? exprScale(b, -1) : a, exprAdd(b, a, -1), outline.map(([x, y]) => [pos(u, x), pos(v, y)]));
+          }
+          shapes.push({ name, part: p });
+        }
+      }
+      // ---- 쓰지 않는 PARAM 을 빼고 번호를 다시 매깁니다 ----
+      const body = ptse.join("\n") + "\n" + geometry.join("\n");
+      for (const m of body.matchAll(/PARAM\[(\d+)\]/g)) used.add(Number(m[1]));
+      const kept = ids.filter((i) => used.has(i));
+      const renumber = (s) => s.replace(/PARAM\[(\d+)\]/g, (all, n) => (n < 3 ? all : `PARAM[${kept.indexOf(Number(n)) + 3}]`));
+      const dims = kept.map((i) => names[i - 3]);
+      const params = [["", "NOMINAL BORE"], ["", "CONN TYPE"], ...dims.map((d) => [d.letter, asciiText(`${asciiText(d.meaning).toUpperCase() || "DIMENSION"} ${asciiText(d.letter)}`).slice(0, 60)]), ["", "WEIGHT"]];
+      const sizes = cateSizes(model, dims.map((d) => d.letter), options);
+      // ---- 모든 크기에서 길이가 0 이하가 되지 않는지 확인 ----
+      for (const s of sizes) {
+        const values = {};
+        kept.forEach((i, k) => (values[i] = s.values[k]));
+        for (const m of geometry.join("\n").matchAll(/^(PHEI|PDIA|PXLE|PYLE|PZLE) (.+)$/gm)) {
+          const v = m[2] === "0" ? 0 : [...m[2].matchAll(/(- |\+ )?PARAM\[(\d+)\](?: \* ([\d.]+))?/g)].reduce((n, t) => n + (t[1] === "- " ? -1 : 1) * values[t[2]] * Number(t[3] || 1), 0);
+          if (!(v > 0)) { warnings.push(`${s.size || s.dn}: 길이가 0 이하가 되는 도형이 있습니다. 확인이 필요합니다`); break; }
+        }
+      }
+      const N = options.name, lines = [`NEW CATE /${N}`, `DESC '${asciiText(options.desc)}'`, "PURP PIPE", `GTYP ${options.gtyp}`, `SKEY '${options.skey}'`];
+      params.forEach(([, text], k) => lines.push(`NEW TEXT /${N}-PA${k + 1}`, "PURP PARA", `STEX '${text}'`, "END"));
+      lines.push(`NEW SDTE /${N}/SDTE`, `SKEY '${options.skey}'`, `RTEX ( '${asciiText(options.desc)} ' + ATTRIB DESC OF CATR )`, "END");
+      lines.push(`NEW PTSE /${N}/PTSE`, renumber(ptse.join("\n")), "END");
+      lines.push(`NEW GMSE /${N}/GMSE`, renumber(geometry.join("\n")), "END");
+      lines.push(`NEW DTSE /${N}/DTSE`);
+      params.forEach(([, text], k) => lines.push("NEW DATA", `DKEY ${String.fromCharCode(65 + (k % 26))}PAR`, `PPRO ( ATTRIB PARA[${k + 1} ] )`, "DPRO ( 0 )", "PURP PARA", `NUMB ${k + 1}`, `DTIT '${text}'`, "END"));
+      lines.push("END", `NEW BTSE /${N}/BTSE`, "END");
+      const taken = new Map(); // 같은 보어가 두 번 나오면 이름 뒤에 번호를 붙입니다.
+      for (const s of sizes) {
+        const bore = Math.round(s.dn) || 0, again = (taken.get(bore) || 0) + 1;
+        taken.set(bore, again);
+        lines.push(`NEW SCOM /${N}-${String(bore).padStart(4, "0")}${again > 1 ? "-" + again : ""}`, `DESC '${String(s.size || bore).replace(/[^\x20-\x7e]/g, "").replace(/'/g, "")}'`, `GTYP ${options.gtyp}`,
+          `PARA ${[bore, options.conn, ...s.values.map((v) => Math.round(v * 100) / 100), s.weight || 0].join(" ")}`,
+          `PTRE PTSET /${N}/PTSE`, `GMRE GMSET /${N}/GMSE`, `DTRE DTSET /${N}/DTSE`, `BLRF BTSET /${N}/BTSE`, "END");
+      }
+      return { text: lines.join("\r\n").replace(/(?<!\r)\n/g, "\r\n") + "\r\n", params: params.map(([letter, text]) => ({ letter, text })), sizes, warnings, shapes };
+    }
+
+    // ---- 내보내기 칸: 버튼 하나를 누르면 이름과 코드를 확인하고 파일을 받습니다. ----
+    // 가이드에 있는 SKEY 만 씁니다. 조절 밸브를 먼저 봅니다.
+    const VALVE_KEYS = [["컨트롤", "CVFL", "CONTROL VALVE"], ["조절", "CVFL", "CONTROL VALVE"], ["글로브", "VGFL", "GLOBE VALVE"], ["볼", "VBFL", "BALL VALVE"], ["버터플라이", "VYFL", "BUTTERFLY VALVE"], ["게이트", "VTFL", "GATE VALVE"], ["체크", "VCFL", "CHECK VALVE"], ["다이어프램 밸브", "VDFL", "DIAPHRAGM VALVE"]];
+    function cateDefaults() {
+      const text = `${general.equipment || general.views || ""} ${general.sizeUsed || ""}`;
+      const skey = VALVE_KEYS.find(([k]) => text.includes(k))?.[1] || "VVFL";
+      const inch = { "1/2": 15, "3/4": 20, 1: 25, "1-1/4": 32, "1-1/2": 40, 2: 50, "2-1/2": 65, 3: 80, 4: 100, 5: 125, 6: 150, 8: 200, 10: 250, 12: 300, 14: 350, 16: 400 };
+      const dn = Number(text.match(/(?:DN\s*(\d+))|(\d+)\s*A\b/)?.slice(1).find(Boolean)) || inch[text.match(/([\d\-\/]+)\s*["″]/)?.[1]] || 0;
+      const conn = /300\s*#|CL(ASS)?\s*300/i.test(text) ? "FBD" : /PN\s*16/i.test(text) ? "FBP" : /PN\s*10/i.test(text) ? "FBN" : /150\s*#|CL(ASS)?\s*150/i.test(text) ? "FBB" : "";
+      const file = asciiText((sourceFile?.name || "").replace(/\.[^.]*$/, "")).toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
+      return { name: `VALVE-${file || "MODEL"}`, skey, dn: dn || "", conn: conn || "FBB", guessed: !conn, weight: 0 };
+    }
+    const catePanel = document.getElementById("catePanel");
+    document.getElementById("cateOpen").addEventListener("click", () => {
+      if (!catePanel.classList.contains("hidden")) return catePanel.classList.add("hidden");
+      if (!editing()) return (statusEl.textContent = "먼저 도면 해석으로 3D 형상을 만들어 주세요.");
+      const start = cateDefaults(), inputs = {};
+      const field = (key, name, value) => {
+        const label = document.createElement("label");
+        label.className = "flex flex-col gap-0.5 text-[11px] text-[#6e6e73]";
+        const input = document.createElement("input");
+        input.value = value;
+        input.className = "w-full px-2 py-1 text-[12px] text-[#1d1d1f]";
+        inputs[key] = input;
+        label.append(name, input);
+        return label;
+      };
+      const grid = document.createElement("div");
+      grid.className = "grid grid-cols-2 gap-2";
+      grid.append(field("name", "CATE 이름", start.name), field("skey", "SKEY", start.skey), field("dn", "보어 DN (mm)", start.dn), field("conn", "연결 코드", start.conn), field("weight", "무게 (kg)", start.weight));
+      const note = document.createElement("p");
+      note.className = "text-[11px] text-[#6e6e73]";
+      note.textContent = (general.table?.rows?.length > 1 ? `도면 표의 ${general.table.rows.length}개 크기를 모두 넣습니다. ` : "") + (start.guessed ? "연결 코드는 도면에서 확인하지 못해 FBB 로 두었습니다. JIS 플랜지는 프로젝트 코드를 넣으세요." : "");
+      const save = document.createElement("button");
+      save.type = "button";
+      save.textContent = "파일 저장 (.txt)";
+      save.className = "w-full rounded-full bg-[#0071e3] px-3 py-2 text-[13px] font-medium text-white hover:bg-[#0077ed] active:scale-95";
+      save.addEventListener("click", () => {
+        const name = asciiText(inputs.name.value).toUpperCase().replace(/[^A-Z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "MODEL";
+        const dn = Number(inputs.dn.value), skey = asciiText(inputs.skey.value).toUpperCase().replace(/[^A-Z0-9]/g, "") || "VVFL";
+        if (!(dn > 0) && !(general.table?.rows?.length > 1)) return (note.textContent = "보어 DN 을 넣어 주세요 (예: 80).");
+        const made = cateModel(general, { name, skey, gtyp: skey === "CVFL" ? "INST" : "VALV", dn, size: general.sizeUsed || `${dn}A`, weight: Number(inputs.weight.value) || 0,
+          conn: asciiText(inputs.conn.value).toUpperCase().replace(/[^A-Z0-9]/g, "") || "FBB", desc: VALVE_KEYS.find((k) => k[1] === skey)?.[2] || asciiText(general.equipment) || "VALVE" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(new Blob([made.text], { type: "text/plain" }));
+        link.download = `${name}.txt`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+        statusEl.textContent = `${name}.txt 를 저장했습니다. 도형 ${made.shapes.length}개, 크기 ${made.sizes.length}개, PARAM ${made.params.length}개.` + (made.warnings.length ? ` 확인: ${made.warnings.join(" / ")}` : "") + " 아직 Marine 에서 돌려 본 것은 아닙니다.";
+      });
+      catePanel.replaceChildren(grid, note, save);
+      catePanel.classList.remove("hidden");
+    });
 
     // ---- 3D 에서 부품을 눌러 고치기: 도면을 완벽히 읽지 못한 곳을 직접 보완합니다 ----
     const TYPE_LABELS = { box: "상자", hexa: "변형 상자", cylinder: "원통", cone: "원뿔", dish: "둥근 뚜껑", torus: "고리(핸들)" };
@@ -5471,7 +5938,7 @@ Rules:
           for (const [key, el] of Object.entries(hingeInputs)) el.value = state.hinge?.[key] ?? "";
           overrides = state.overrides || {};
         } else if (state.kind === "general") {
-          general = { views: state.general?.views || "", parts: cleanParts(state.general?.parts) };
+          general = { ...state.general, views: state.general?.views || "", parts: cleanParts(state.general?.parts) };
         } else {
           wInput.value = state.basic.width; dInput.value = state.basic.depth; hInput.value = state.basic.height;
         }
@@ -5735,7 +6202,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 크기 조절·형상 정리
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 AVEVA 내보내기
   </footer>
 </body>
 </html>
