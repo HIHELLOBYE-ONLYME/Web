@@ -2099,6 +2099,102 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       }
       return spans;
     }
+    // ---- 그림(이미지·스캔) 도면의 치수선: 가는 선 위의 삼각형 화살촉을 찾아 마주 보는 두 끝을 잇습니다. ----
+    function rasterArrows(canvas) {
+      const W = canvas.width, H = canvas.height, d = canvas.getContext("2d").getImageData(0, 0, W, H).data;
+      const ink = new Uint8Array(W * H);
+      for (let i = 0; i < W * H; i++) ink[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11 < 190 ? 1 : 0;
+      const arrows = [], MAX = 44;
+      // 속이 빈 화살촉은 채웁니다: 선으로 둘러싸인 작은 흰 조각.
+      const seen = new Uint8Array(W * H), queue = new Int32Array(W * H);
+      for (let start = 0; start < W * H; start++) {
+        if (ink[start] || seen[start]) continue;
+        let n = 0, count = 1;
+        queue[0] = start;
+        seen[start] = 1;
+        for (; n < count; n++) {
+          const p = queue[n], x = p % W;
+          for (const q of [x ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W])
+            if (q >= 0 && q < W * H && !ink[q] && !seen[q]) { seen[q] = 1; queue[count++] = q; }
+        }
+        if (count <= 200) for (let k = 0; k < count; k++) ink[queue[k]] = 1;
+      }
+      for (const flat of [true, false]) {
+        const N = flat ? W : H, M = flat ? H : W;
+        // 각 점을 지나는 직각 방향 굵기와 그 가운데
+        const thick = new Uint8Array(N * M), mid = new Int32Array(N * M).fill(-9);
+        for (let i = 0; i < N; i++) for (let j = 0; j < M; j++) {
+          const on = (v) => ink[flat ? v * W + i : i * W + v];
+          if (!on(j)) continue;
+          let e = j;
+          while (e + 1 < M && on(e + 1)) e++;
+          const n = Math.min(MAX + 1, e - j + 1), c = Math.round((j + e) / 2);
+          for (let v = j; v <= e; v++) { thick[v * N + i] = n; mid[v * N + i] = c; }
+          j = e;
+        }
+        for (let j = 1; j + 1 < M; j++) {
+          const t = (i) => (Math.abs(mid[j * N + i] - j) <= 1 && thick[j * N + i] <= MAX ? thick[j * N + i] : 0);
+          for (let i = 0; i < N; i++) {
+            if (!t(i)) continue;
+            let e = i;
+            for (let k = i + 1; k < N && k - e <= 2; k++) if (t(k)) e = k;
+            if (e - i >= 9) {
+              const all = [];
+              for (let k = i; k <= e; k++) if (t(k)) all.push(t(k));
+              const base = all.sort((a, b) => a - b)[Math.floor(all.length * 0.3)];
+              if (base <= 7) for (let p = i; p <= e; p++) {
+                if (t(p) < base + 2) continue;
+                let q = p, top = 0, sum = 0, moment = 0;
+                for (; q <= e && t(q) >= base + 2; q++) { const v = t(q) - base; top = Math.max(top, v); sum += v; moment += v * (q - p); }
+                const len = q - p;
+                // 화살촉 끝이 닿는 보조선: 뾰족한 쪽으로 가는 선을 따라가다 만나는 긴 직각선
+                const stop = (from, step) => {
+                  for (let k = from, n = 0; k >= 0 && k < N && n < 22; k += step, n++) {
+                    const v = j * N + k;
+                    if (ink[flat ? v : k * W + j] && thick[v] > MAX) return step < 0 ? k - 1 : k + 1;
+                    if (t(k) > base + 2) return null;
+                  }
+                  return null;
+                };
+                if (len >= 5 && len <= 56 && top >= 2 && top <= 26 && len >= top * 0.8 && sum / (len * top) < 0.85) {
+                  const lean = moment / sum / (len - 1);
+                  const sign = lean > 0.56 ? -1 : lean < 0.44 ? 1 : 0; // -1: 왼쪽(위)을 가리킴
+                  const ext = sign ? stop(sign < 0 ? p - 1 : q, sign) : null;
+                  if (sign && (top >= 3 || ext !== null)) {
+                    // 보조선이 없으면 넓어지는 기울기로 끝을 어림합니다.
+                    const reach = Math.min(16, Math.round((len * (base * 0.5 + 1)) / top));
+                    const tip = ext ?? (sign < 0 ? p - reach : q - 1 + reach);
+                    const at = flat ? [tip, j] : [j, tip], dir = flat ? [sign, 0] : [0, sign];
+                    if (!arrows.some((r) => r.dir[0] === dir[0] && r.dir[1] === dir[1] && Math.abs(r.tip[0] - at[0]) <= 5 && Math.abs(r.tip[1] - at[1]) <= 5)) arrows.push({ tip: at, dir });
+                  }
+                }
+                p = q;
+              }
+            }
+            i = e;
+          }
+        }
+      }
+      return arrows;
+    }
+    // 작게 그려진 화살촉은 두 배로 키워서 한 번 더 찾습니다.
+    function allRasterArrows(canvas) {
+      const arrows = rasterArrows(canvas), big = document.createElement("canvas");
+      big.width = canvas.width * 2;
+      big.height = canvas.height * 2;
+      big.getContext("2d", { willReadFrequently: true }).drawImage(canvas, 0, 0, big.width, big.height);
+      for (const a of rasterArrows(big)) {
+        const tip = a.tip.map((v) => v / 2);
+        if (!arrows.some((r) => r.dir[0] === a.dir[0] && r.dir[1] === a.dir[1] && Math.abs(r.tip[0] - tip[0]) <= 8 && Math.abs(r.tip[1] - tip[1]) <= 5)) arrows.push({ tip, dir: a.dir });
+      }
+      return arrows;
+    }
+    const rasterSpans = (canvas) => dimensionSpans({ arrows: allRasterArrows(canvas) });
+    // 선 정보가 없는 도면(이미지, 스캔 PDF)은 그림에서 화살촉을 찾아 씁니다.
+    async function rasterSheet(region) {
+      const { sheet, zoom } = await regionSheet(region, true);
+      return { sheet, zoom, raster: true, lines: { segments: [], arrows: allRasterArrows(sheet) } };
+    }
     // CAD 글자는 선으로 그려져 있어, 글꼴 모양과 견주어 읽습니다. 후보는 표에 있는 기호뿐입니다.
     function glyphDots(strokes, turn) {
       const points = [];
@@ -2783,12 +2879,11 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
     // ---- 치수선 기준 읽기: 좌표는 도면 선에서, "어느 치수가 어디부터 어디까지인지"는 Claude 가 정합니다 (사용자 승인 2026-12-28) ----
     // 치수선에 번호를 붙인 도면 그림을 만듭니다. 벡터 도면이 아니거나 치수선을 못 찾으면 null.
     async function markedSheet(region) {
-      const wide = await shapeSheet(region);
-      if (!wide) return null;
+      const wide = (await shapeSheet(region)) || (await rasterSheet(region));
       const spans = [];
       for (const s of dimensionSpans(wide.lines))
         if (!spans.some((q) => q.axis === s.axis && Math.abs(q.from - s.from) < 4 && Math.abs(q.to - s.to) < 4 && Math.abs(q.at - s.at) < 6)) spans.push(s);
-      if (spans.length < 2) return null;
+      if (spans.length < (wide.raster ? 3 : 2)) return null;
       // 치수선과 도면 뷰가 모두 들어가는 부분만 크게 다시 그립니다.
       const found = findViews((await regionSheet(region)).sheet)[2];
       const xs = spans.flatMap((s) => (s.axis === "x" ? [s.from, s.to] : [s.at])), ys = spans.flatMap((s) => (s.axis === "x" ? [s.at] : [s.from, s.to]));
@@ -2856,7 +2951,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           if (onLine) words.push(Number(found[1]));
         }
       }
-      return { sheet, words: [...new Set(words)], spans: moved, centres, map: { zoom: (near.zoom * scale) / wide.zoom, x: at(0, 0), y: at(0, 1) } };
+      return { sheet, crop, raster: !!wide.raster, words: [...new Set(words)], spans: moved, centres, map: { sheetZoom: near.zoom * scale, zoom: (near.zoom * scale) / wide.zoom, x: at(0, 0), y: at(0, 1) } };
     }
     // 치수 끝 위치(px)에서는 표의 값이 정확히 맞고, 그 사이는 비례로 옮기는 px → mm 변환
     function pixelMap(links, k, origin) {
@@ -3154,6 +3249,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           "Centre lines are drawn almost only on the product: use them to find its views and axes. Put origin.front_x on the main vertical centre line and origin.base_z on the pipe centre line. " +
           "Centre every round or symmetric part exactly on its centre line, give a part on a horizontal or inclined centre line that axis direction, and do not miss a part that has its own centre line. A small cross of centre lines is the centre of a circle (flange, handwheel, shaft).\n" : "") +
         "You do NOT calculate millimetres. You say which dimension is which dimension line, and draw each part as a rectangle in pixels; the program converts them so that the table values come out exactly.\n" +
+        (marked.raster ? "This drawing is a picture or scan, so the lines were detected from pixels: skip any that are not dimension lines, and where a dimension line was missed use span -1 with its ends.\n" : "") +
         "Measured dimension lines (axis x = horizontal, ends are x pixels at height 'at'; axis z = vertical, ends are y pixels at x 'at'):\n" +
         marked.spans.map((s) => `#${s.id} ${s.axis} ${s.from}..${s.to} at ${s.at}`).join("\n") + "\n" +
         "1. Front view = the view that shows the pipe or the longest face from the side. origin.front_x = pixel x of the main vertical axis in it; origin.base_z = pixel y of the pipe or flange centre line, or of the bottom if there is none. " +
@@ -3177,9 +3273,33 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       return { schema, prompt };
     }
 
+    // 도면 부분을 겹치는 네 조각으로 크게 다시 그립니다. from 은 좌표를 재는 첫 그림에서의 위치입니다.
+    async function zoomTiles([x0, y0, x1, y1], map) {
+      const tiles = [], w = (x1 - x0) * 0.56, h = (y1 - y0) * 0.56;
+      for (const [u, v] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+        const a = x0 + u * (x1 - x0 - w), b = y0 + v * (y1 - y0 - h);
+        const { sheet } = await regionSheet([a, b, a + w, b + h], true);
+        const name = `${v ? "bottom" : "top"}-${u ? "right" : "left"}`;
+        tiles.push({ sheet, name: map ? `${name} (covers x ${map(a, 0)}..${map(a + w, 0)}, y ${map(b, 1)}..${map(b + h, 1)} of Image 1)` : name });
+      }
+      return tiles;
+    }
+    // 3) 치수 값만 따로 한 번 더 읽어 서로 다른 곳을 찾습니다.
+    async function readValues(key, images, size, signal) {
+      const schema = { type: "object", properties: { values: { type: "array", items: { type: "number" } } }, required: ["values"] };
+      return askClaude(key, "Read only the numbers. These are images of one mechanical drawing, including enlarged overlapping pieces of it. List every length, diameter and height dimension written on the drawing or in its table, in mm, digit by digit exactly as written. " +
+        `If the table has several sizes, use the row for "${size || "the first data row"}". Leave out counts, hole sizes, bolt circles, weights, pressures, part numbers and size names. Each value once.`, schema, images, signal);
+    }
+    function valueDoubts(dimensions, values) {
+      const has = (list, v) => list.some((x) => Math.abs(x - v) < 0.5);
+      const mine = dimensions.filter((d) => d.value > 0 && d.direction !== "none").map((d) => d.value);
+      const all = dimensions.map((d) => d.value);
+      return { unseen: [...new Set(mine.filter((v) => !has(values, v)))], extra: [...new Set(values.filter((v) => v >= 10 && !has(all, v)))] };
+    }
+
     async function claudeRead(key, dir, traced) {
       running = new AbortController();
-      const timeout = setTimeout(() => running.abort("timeout"), 15 * 60 * 1000);
+      const timeout = setTimeout(() => running.abort("timeout"), 25 * 60 * 1000);
       const started = Date.now();
       let stage = "Claude 읽는 중";
       const tick = () => (document.getElementById("analyzeLabel").textContent = `해석 중 … ${stage} ${Math.round((Date.now() - started) / 1000)}초`);
@@ -3259,8 +3379,15 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         // 치수선이 있는 벡터 도면은 치수선 기준으로 읽고, 그림뿐인 도면은 위의 방식으로 읽습니다.
         const marked = await markedSheet(region).catch((err) => (console.warn(err), null));
         const byLines = marked && lineRequest(marked, hint, learnedText, await pageText(region));
-        const extra = crops.length === 2 ? crops : [];
-        const ask = byLines ? [marked.sheet, images[0], ...(picked ? [preview] : []), ...extra] : images;
+        stage = "확대해서 보는 중";
+        const zoomArea = marked ? marked.crop : found ? [region[0] + found[0] / whole.zoom, region[1] + found[1] / whole.zoom, region[0] + found[2] / whole.zoom, region[1] + found[3] / whole.zoom] : region;
+        const tiles = await zoomTiles(zoomArea, byLines ? (v, i) => Math.round((v - zoomArea[i]) * marked.map.sheetZoom) : null).catch((err) => (console.warn(err), []));
+        const tileText = tiles.length ? `\nThe last ${tiles.length} images are enlarged overlapping pieces of the drawing, in this order: ${tiles.map((t) => t.name).join("; ")}. Use them to read every number digit by digit and to see small shapes and where each dimension line ends.` +
+          (byLines ? " Pixel positions you answer are still those of Image 1." : "") + "\n" : "";
+        const extra = [...(crops.length === 2 ? crops : []), ...tiles.map((t) => t.sheet)];
+        const ask = byLines ? [marked.sheet, images[0], ...(picked ? [preview] : []), ...extra] : [...images, ...tiles.map((t) => t.sheet)];
+        stage = "Claude 읽는 중";
+        let second = null;
         const read = async (request) => {
           const answer = await askClaude(key, request, byLines ? byLines.schema : schema, ask, running.signal).catch((err) => { cost += err.cost || 0; throw err; });
           cost += answer.cost;
@@ -3275,9 +3402,25 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           if (byLines) check.unchecked = check.unchecked.filter((letter) => !check.failed.some((f) => f.letter === letter));
           const missed = (byLines ? marked.words : []).filter((v) => !data.dimensions.some((d) => Math.abs(d.value - v) < 0.5));
           for (const v of missed) check.failed.push({ letter: String(v), why: `the number ${v} is written on a dimension line of the drawing but is not in your dimensions list` });
-          return { data, parts, checks, check, missed, toPx: read.toPx };
+          if (second === null) { // 값만 따로 한 번 더 읽어 둡니다.
+            stage = "치수 값 확인 중";
+            const answer = await readValues(key, [images[0], ...extra], data.size_used, running.signal).catch((err) => {
+              if (running.signal.aborted) throw err;
+              cost += err.cost || 0;
+              console.warn(err);
+              return null;
+            });
+            cost += answer?.cost || 0;
+            second = answer?.data.values || false;
+          }
+          const doubt = second ? valueDoubts(data.dimensions, second) : { unseen: [], extra: [] };
+          for (const v of doubt.unseen) check.failed.push({ letter: String(v), why: `a second independent reading did not find the value ${v}: read it again digit by digit in the enlarged pieces and correct it if wrong` });
+          for (const v of doubt.extra) check.failed.push({ letter: String(v), why: `a second independent reading found the value ${v} which is not in your list: check the enlarged pieces and add it if it is a dimension` });
+          // 두 번 읽어도 갈리는 값은 내보내기 칸에 "확인"으로 남깁니다.
+          const open = [...new Set([...missed, ...doubt.unseen, ...doubt.extra])];
+          return { data, parts, checks, check, missed: open, toPx: read.toPx };
         };
-        const first = byLines ? byLines.prompt + (viewText ? "\n" + viewText + "The pixel positions you answer are still those of Image 1." : "") : prompt;
+        const first = (byLines ? byLines.prompt + (viewText ? "\n" + viewText + "The pixel positions you answer are still those of Image 1." : "") : prompt) + tileText;
         let best = await read(first);
         if (best.check.failed.length) { // 치수가 안 맞으면 한 번 더 고치게 합니다.
           stage = "치수 맞추는 중";
@@ -3297,7 +3440,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           const overlay = overlayViews(best.parts, onDrawing ? marked.sheet : null, best.toPx);
           const request = reviewRequest(best.parts, best.data, best.checks, onDrawing);
           request.prompt += "\nKnown lessons:\n" + (await lessons(dir)).join("\n");
-          const answer = await askClaude(key, request.prompt, request.schema, [overlay, images[0], ...(picked ? [preview] : []), ...extra], running.signal)
+          const answer = await askClaude(key, request.prompt + tileText.replace(/Pixel positions[^\n]*/, ""), request.schema, [overlay, images[0], ...(picked ? [preview] : []), ...extra], running.signal)
             .catch((err) => { cost += err.cost || 0; throw err; });
           cost += answer.cost;
           const fixed = applyReview(best.parts, answer.data, best.data, best.checks);
@@ -7160,7 +7303,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 치수 일치
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 정밀 읽기
   </footer>
 </body>
 </html>
