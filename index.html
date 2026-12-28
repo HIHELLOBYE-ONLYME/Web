@@ -196,7 +196,7 @@
             <option value="claude">Claude API (내 키, 유료)</option>
           </select>
           <input id="sizeHint" type="text" placeholder="표에 사이즈가 여러 개면 만들 사이즈 (예: 150A)" aria-label="만들 사이즈" class="w-full rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1.5 text-[11px]" />
-          <input id="claudeKey" type="password" autocomplete="off" placeholder="Claude API 키 또는 내 PC 중계 주소" aria-label="Claude API 키" class="hidden w-full rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1.5 font-mono text-[11px]" />
+          <input id="claudeKey" type="password" autocomplete="off" placeholder="Claude API 키 붙여넣기 (이 브라우저에만 저장)" aria-label="Claude API 키" class="hidden w-full rounded-lg border border-black/15 bg-[#fafafa] px-2.5 py-1.5 font-mono text-[11px]" />
           <details id="remoteBox">
             <summary class="cursor-pointer text-[11px] text-[#6e6e73]">다른 PC에서 접속할 때</summary>
             <div class="mt-2 space-y-1.5">
@@ -1085,27 +1085,36 @@
         const marks = new THREE.Group(), all = general.parts.map((p) => partExtent(p));
         const reach = Math.max(...[0, 1, 2].map((i) => Math.max(...all.map((e) => e[i][2])) - Math.min(...all.map((e) => e[i][0]))));
         for (const pt of catePoints(cateForm(general.parts))) {
-          // 연결점은 나가는 방향을 가리키는 화살표로 그립니다. 다른 부품에 가려도 보이게 맨 위에 그립니다.
-          const from = new THREE.Vector3(...pt.at), way = new THREE.Vector3(...pt.way), long = reach * 0.16, head = reach * 0.05;
-          const paint = new THREE.MeshBasicMaterial({ color: 0x0a84ff, depthTest: false, transparent: true, opacity: 0.99 });
-          for (const [geometry, middle] of [[new THREE.CylinderGeometry(reach * 0.006, reach * 0.006, long - head, 10), (long - head) / 2], [new THREE.ConeGeometry(reach * 0.022, head, 16), long - head / 2]]) {
-            const piece = new THREE.Mesh(geometry, paint);
-            piece.position.copy(from).addScaledVector(way, middle);
-            piece.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), way);
-            piece.renderOrder = 7;
-            marks.add(piece);
-          }
-          const end = from.clone().addScaledVector(way, long + reach * 0.035);
+          // 연결점: 면 위에 X, Y, Z 십자를 놓고 나가는 방향에 작은 화살촉과 번호를 답니다. 가려도 보이게 맨 위에 그립니다.
+          const from = new THREE.Vector3(...pt.at), way = new THREE.Vector3(...pt.way), up = new THREE.Vector3(0, 1, 0);
+          const paint = new THREE.MeshBasicMaterial({ color: 0xffc400, depthTest: false, transparent: true, opacity: 0.99 });
+          const piece = (geometry, at, along) => {
+            const mesh = new THREE.Mesh(geometry, paint);
+            mesh.position.copy(at);
+            mesh.quaternion.setFromUnitVectors(up, along);
+            mesh.renderOrder = 7;
+            mesh.userData.mark = true;
+            marks.add(mesh);
+          };
+          const thin = reach * 0.0022, arm = reach * 0.09;
+          for (const axis of [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) piece(new THREE.CylinderGeometry(thin, thin, arm, 6), from, new THREE.Vector3(...axis));
+          piece(new THREE.CylinderGeometry(thin, thin, reach * 0.1, 6), from.clone().addScaledVector(way, reach * 0.05), way);
+          piece(new THREE.ConeGeometry(reach * 0.016, reach * 0.04, 14), from.clone().addScaledVector(way, reach * 0.12), way);
           const canvas = document.createElement("canvas");
           canvas.width = canvas.height = 64;
           const g = canvas.getContext("2d");
-          g.fillStyle = "#0a84ff";
-          g.beginPath(); g.arc(32, 32, 30, 0, 7); g.fill();
-          g.fillStyle = "#fff"; g.font = "600 28px -apple-system, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+          g.font = "700 34px -apple-system, sans-serif";
+          g.textAlign = "center";
+          g.textBaseline = "middle";
+          g.lineWidth = 7;
+          g.strokeStyle = "#111";
+          g.strokeText(`P${pt.n}`, 32, 34);
+          g.fillStyle = "#fff";
           g.fillText(`P${pt.n}`, 32, 34);
           const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), depthTest: false }));
-          tag.position.copy(end);
-          tag.scale.set(reach * 0.06, reach * 0.06, 1);
+          // 번호는 십자 바로 옆에: 위를 향하는 점은 옆으로, 나머지는 위로
+          tag.position.copy(from).add(new THREE.Vector3(...(pt.way[2] ? [-reach * 0.045, 0, reach * 0.02] : [0, 0, reach * 0.065])));
+          tag.scale.set(reach * 0.07, reach * 0.07, 1);
           tag.renderOrder = 8;
           marks.add(tag);
         }
@@ -1120,15 +1129,11 @@
       return group;
     }
     // 바닥에 올려놓고 전체가 보이게 카메라를 맞춥니다.
+    // 실제 치수가 크든 작든 화면에서는 같은 크기로 보이게 카메라와 바닥 격자를 맞춥니다.
     function frameGeneral() {
       meshGroup.updateMatrixWorld(true);
-      const box3 = new THREE.Box3().setFromObject(meshGroup); // P1, P2, P3 화살표까지 보이게
-      if (box3.isEmpty()) return;
-      const size = box3.getSize(new THREE.Vector3()), mid = box3.getCenter(new THREE.Vector3());
-      const span = Math.max(size.x, size.y, size.z);
-      controls.target.set(mid.x, size.y / 2, mid.z);
-      camera.position.set(mid.x + span * 1.1, size.y / 2 + span * 0.8, mid.z + span * 1.3);
-      controls.update();
+      viewSel.value = "iso";
+      lookFrom("iso");
     }
     // 부품마다 치수와 위치를 고칠 수 있습니다. 칸을 누르면 그 부품이 노랗게 보입니다.
     function showGeneralFields() {
@@ -1181,7 +1186,7 @@
         row.append(title, grid);
         return row;
       }));
-      document.getElementById("generalNote").textContent = `· 부품 ${general?.parts.length || 0}개 (초안, 도면과 대조하세요. 3D에서 부품을 클릭하면 고칠 수 있습니다)`;
+      document.getElementById("generalNote").textContent = `· 부품 ${general?.parts.length || 0}개`;
     }
     function rebuildGeneral() {
       if (shapeSel.value === "general" && built) buildMesh();
@@ -1286,7 +1291,7 @@
       scene.background = new THREE.Color(bgInput.value);
     });
     wireBtn.addEventListener("click", () => { wireframe = !wireframe; if (built) buildMesh(); });
-    resetBtn.addEventListener("click", () => { camera.position.set(130, 110, 140); controls.update(); });
+    resetBtn.addEventListener("click", () => { if (shapeSel.value === "general" && built) return; camera.position.set(130, 110, 140); controls.update(); });
     // 밸브를 보는 중에는 리셋이 밸브 크기에 맞춰집니다.
     const buildStatus = document.getElementById("buildStatus");
     const snapshot = () => JSON.stringify([shapeSel.value, wInput.value, dInput.value, hInput.value, Object.values(hingeInputs).map((el) => el.value)]);
@@ -2446,11 +2451,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         frameGeneral();
         showGeneralFields();
         document.getElementById("generalBox").open = true;
-        const used = boxes[1] ? "정면도와 측면도를 찾았습니다. " : "정면도만 찾았습니다. ";
-        statusEl.textContent = anchored
-          ? `${used}${anchored.size} 사이즈${anchored.asked ? "" : "(표의 첫 줄)"}의 치수 ${anchored.used.map(([n, v]) => `${n}=${v}`).join(", ")} 를 도면의 치수선 위치에 맞추고 형상에 들어간 것을 확인했습니다. 나머지 위치와 크기는 도면 비례로 추정한 값입니다.` +
-            (anchored.missing.length ? ` 형상에 반영하지 못한 치수: ${anchored.missing.join(", ")}.` : "")
-          : `${used}'전체 높이'에 실제 높이를 넣으면 mm 크기가 됩니다.`;
+        statusEl.textContent = "";
         return true;
       } catch (err) {
         console.warn(err);
@@ -2543,11 +2544,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       frameGeneral();
       showGeneralFields();
       document.getElementById("generalBox").open = true;
-      statusEl.textContent = `${equipment} ${used}. ` +
-        (hint && !found ? `표에 '${hint}' 사이즈가 없어 첫 줄로 만들었습니다. ` : !hint && rows.length > 1 ? `표의 ${rows.length}개 사이즈 중 첫 줄입니다 (AI 설정의 '만들 사이즈'로 바꿀 수 있습니다). ` : "") +
-        `표의 치수 ${check.ok.join(", ")} 를 그대로 넣었습니다. 몸통 바깥지름은 ØC에서 볼트 구멍을 뺀 값이고, 구동기 단 높이, 레버와 핸들 크기는 도면 비례로 추정한 값입니다.` +
-        (row.H2 ? ` H2 ${row.H2}은 덮개를 여는 여유 공간으로 보고 형상에 넣지 않았습니다.` : "") +
-        (check.failed.length ? ` 안 맞는 치수: ${check.failed.map((f) => f.letter).join(", ")}.` : "");
+      statusEl.textContent = "";
       return true;
     }
 
@@ -2558,6 +2555,8 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       const notes = await learningFolder().catch((err) => (console.warn(err), null));
       record = null;
       statusEl.textContent = "";
+      // 키가 없는 PC 는 잠긴 키의 암호를 묻습니다 (다른 AI 를 직접 고른 경우는 빼고).
+      if (!claudeKeyNow() && lockedKey && (localStorage.getItem("hyeon_ai_engine") || "claude") === "claude") await askPassphrase(false);
       // AI 를 직접 고른 적이 없으면, key.txt 가 있을 때 Claude 를 씁니다.
       if (!localStorage.getItem("hyeon_ai_engine")) { engineSel.value = fileKey ? "claude" : "local"; showEngine(); }
       // 키가 있으면 Claude 를 주 해석으로 씁니다 (사용자 승인 2026-12-27). 그 뒤에 직접 바꾼 설정은 그대로 둡니다.
@@ -2588,8 +2587,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
       analyzeBtn.disabled = false;
       if (made) return await keep(notes, "lines");
       // 선 따기가 틀린 도면은 내 PC 모델에 넘기지 않습니다 (오래 걸립니다).
-      if (unsure) return (statusEl.textContent = "이 도면은 선만으로는 형상을 제대로 읽지 못해 결과를 만들지 않았습니다. D:\\CLAUDE_WEB\\key.txt 를 두고 AI 설정에서 'Claude API'를 고르면 Claude 가 읽습니다.");
-      statusEl.textContent = "AI 로 읽습니다.";
+      if (unsure) return (statusEl.textContent = "선만으로는 읽지 못했습니다. AI 설정에서 Claude API 를 고르세요.");
       await analyze();
       await keep(notes, "local-ai");
     }
@@ -3016,17 +3014,12 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         frameGeneral();
         showGeneralFields();
         document.getElementById("generalBox").open = true;
-        const names = (letters) => [...new Set(letters)].join(", ");
-        const pieces = clusters(parts).length; // 조립 검사
-        statusEl.textContent = (pieces === 1 ? "조립 검사 통과. " : `조립 검사: 떨어진 덩어리가 ${pieces - 1}개 남았습니다. `) + `${data.equipment} (${data.size_used}). 도면 치수 중 ${new Set(check.ok).size}개가 형상에 맞게 들어간 것을 확인했습니다.` +
-          (check.failed.length ? ` 안 맞는 치수: ${names(check.failed.map((f) => f.letter))}.` : "") +
-          (check.unchecked.length ? ` 확인 못 한 치수: ${names(check.unchecked)}.` : "") +
-          (data.note ? ` ${data.note}` : "") + ` 비용 약 $${cost.toFixed(2)}`;
+        statusEl.textContent = "";
         return true;
       } catch (err) {
         const why = running.signal.reason === "cancel" ? "취소했습니다" : err.status === 401 ? "API 키가 올바르지 않습니다"
           : /credit balance/i.test(err.message) ? "API 크레딧이 없습니다" : err.message;
-        statusEl.textContent = (traced ? "도면 선 결과만 보여 줍니다. " : "") + `Claude 읽기를 하지 못했습니다: ${why}` + (cost ? ` (비용 약 $${cost.toFixed(2)})` : "");
+        statusEl.textContent = `Claude 읽기 실패: ${why}`;
         return false;
       } finally {
         clearInterval(timer);
@@ -3076,7 +3069,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
     });
     for (const type of ["pointerup", "pointercancel"]) viewStage.addEventListener(type, () => {
       viewGrab = pickFrom = null;
-      statusEl.textContent = picked ? "선택한 영역만 해석합니다." : "";
+      statusEl.textContent = "";
     });
     window.addEventListener("resize", () => { if (viewing()) fitView(); });
     window.addEventListener("keydown", (e) => {
@@ -3201,21 +3194,55 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
     showEngine();
     engineSel.addEventListener("change", () => { localStorage.setItem("hyeon_ai_engine", engineSel.value); showEngine(); });
     keyInput.addEventListener("input", () => localStorage.setItem("hyeon_claude_key", keyInput.value.trim()));
-    // 키 대신 내 PC 의 중계 주소(테일스케일)를 쓰면, 키는 내 PC 에만 있고 이 브라우저에는 오지 않습니다.
-    const isRelay = (key) => /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net(:\d+)?\/?$/i.test(key);
-    const claudeOptions = (key) => ({ apiKey: isRelay(key) ? "relay" : key, ...(isRelay(key) ? { baseURL: key.replace(/\/$/, "") } : {}), dangerouslyAllowBrowser: true });
-    const RELAY_DOWN = "본인 PC의 중계 프로그램에 연결하지 못했습니다. 본인 PC가 켜져 있고 중계 창이 열려 있는지, 두 PC 모두 테일스케일에 로그인했는지 확인하세요.";
-    // 설정 파일이 알려 주는 링크(#relay=주소)를 한 번 열면 주소를 기억합니다.
-    {
-      const link = new URLSearchParams(location.hash.slice(1)).get("relay");
-      if (link) {
-        history.replaceState(null, "", location.pathname + location.search);
-        if (isRelay(link) && confirm(`${link}\n\n이 주소의 내 PC를 통해 도면을 해석할까요? 본인 PC 주소가 맞을 때만 확인을 누르세요.`)) {
-          localStorage.setItem("hyeon_claude_key", (keyInput.value = link));
+    // ---- 암호로 잠근 키 (key.enc.json). 본인 PC에서 잠가 올리고, PC마다 암호를 한 번만 묻습니다. ----
+    let lockedKey = null; // 페이지를 열 때 미리 받아 둡니다.
+    fetch("key.enc.json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null))
+      .then((box) => { lockedKey = box?.v === 1 && box.iter >= 600000 && box.iter <= 5000000 ? box : null; }).catch(() => {});
+    async function unlockKey(box, passphrase) {
+      const bytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+      const salt = bytes(box.salt), iv = bytes(box.iv), data = bytes(box.data);
+      const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(passphrase), "PBKDF2", false, ["deriveBits"]);
+      const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: box.iter }, base, 512));
+      const check = await crypto.subtle.importKey("raw", bits.slice(32), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+      if (!(await crypto.subtle.verify("HMAC", check, bytes(box.mac), new Uint8Array([...salt, ...iv, ...data])))) return "";
+      const open = await crypto.subtle.importKey("raw", bits.slice(0, 32), "AES-CBC", false, ["decrypt"]);
+      return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-CBC", iv }, open, data));
+    }
+    // 암호를 물어 키를 풀면 이 브라우저에 기억합니다. 취소하면 빈 값.
+    function askPassphrase(english) {
+      return new Promise((done) => {
+        const make = (tag, className, text = "") => Object.assign(document.createElement(tag), { className, textContent: text });
+        const shade = make("div", "fixed inset-0 z-[100] flex items-center justify-center bg-black/30 p-4");
+        const card = make("form", "w-full max-w-xs space-y-3 rounded-3xl bg-white p-5 text-[#1d1d1f] shadow-2xl");
+        card.id = "passCard";
+        const title = make("p", "text-[15px] font-semibold", english ? "Enter your passphrase" : "암호를 입력하세요");
+        const note = make("p", "text-[12px] text-[#6e6e73]", english ? "Asked once on this PC." : "이 PC에서는 한 번만 묻습니다.");
+        const input = make("input", "w-full rounded-xl border border-black/15 px-3 py-2 text-[14px] outline-none");
+        input.type = "password";
+        input.autocomplete = "off";
+        const ok = make("button", "w-full rounded-full bg-[#0071e3] px-4 py-2 text-[14px] font-medium text-white", english ? "Unlock" : "확인");
+        ok.type = "submit";
+        const cancel = make("button", "w-full text-[13px] text-[#0071e3]", english ? "Cancel" : "취소");
+        cancel.type = "button";
+        const close = (key) => { shade.remove(); done(key); };
+        cancel.addEventListener("click", () => close(""));
+        input.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Escape") close(""); });
+        card.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          ok.disabled = true;
+          const key = await unlockKey(lockedKey, input.value.trim()).catch(() => "");
+          ok.disabled = false;
+          if (!key) return (note.textContent = english ? "Wrong passphrase." : "암호가 맞지 않습니다.");
+          localStorage.setItem("hyeon_claude_key", (keyInput.value = key));
           localStorage.setItem("hyeon_ai_engine", (engineSel.value = "claude"));
           showEngine();
-        }
-      }
+          close(key);
+        });
+        card.append(title, note, input, ok, cancel);
+        shade.append(card);
+        document.body.append(shade);
+        input.focus();
+      });
     }
     // Claude 의 JSON 스키마는 배열 길이 제한(0, 1개 초과)을 받지 않습니다.
     const claudeSchema = (node) => Array.isArray(node) ? node.map(claudeSchema)
@@ -3226,7 +3253,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
     // 답과 사용 요금(달러, Claude Opus 5.6: 백만 토큰당 입력 4, 출력 20)을 돌려줍니다.
     async function askClaude(key, prompt, schema, image, signal) {
       const { default: Anthropic } = await import("https://esm.sh/@anthropic-ai/sdk@1.25.0");
-      const client = new Anthropic(claudeOptions(key));
+      const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
       const message = await client.beta.messages.stream({
         model: "claude-opus-5-6",
         max_tokens: 32000,
@@ -3238,7 +3265,8 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           { type: "text", text: prompt }
         ] }]
       }, { signal }).finalMessage().catch((err) => {
-        throw isRelay(key) && !err.status && !signal?.aborted ? new Error(RELAY_DOWN) : err;
+        if (err.status === 401 && !fileKey) { localStorage.removeItem("hyeon_claude_key"); keyInput.value = ""; }
+        throw err;
       });
       const u = message.usage;
       const cost = (u.input_tokens * 4 + u.output_tokens * 20) / 1e6;
@@ -3274,10 +3302,10 @@ Rules:
       if (!goal) return (status.textContent = "Please describe your goal.");
       // 폴더 창은 누른 직후에만 열 수 있어 먼저 합니다.
       prompting = new AbortController();
-      await openRoot((text) => (status.textContent = text)).catch((err) => console.warn(err));
+      if (!lockedKey || rootDir) await openRoot((text) => (status.textContent = text)).catch((err) => console.warn(err));
       status.textContent = "";
       if (field.value.trim()) { localStorage.setItem("hyeon_claude_key", field.value.trim()); keyInput.value = field.value.trim(); }
-      const key = fileKey || localStorage.getItem("hyeon_claude_key");
+      const key = fileKey || localStorage.getItem("hyeon_claude_key") || (lockedKey ? await askPassphrase(true) : "");
       if (!key) { prompting = null; field.classList.remove("hidden"); return (status.textContent = "Put your key in D:\\CLAUDE_WEB\\key.txt, or paste it here."); }
       field.classList.add("hidden");
       const started = Date.now();
@@ -3287,7 +3315,7 @@ Rules:
       out.value = "";
       try {
         const { default: Anthropic } = await import("https://esm.sh/@anthropic-ai/sdk@1.25.0");
-        const client = new Anthropic(claudeOptions(key));
+        const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
         const stream = client.beta.messages.stream({
           model: "claude-opus-5-6",
           max_tokens: 64000,
@@ -3309,8 +3337,8 @@ Rules:
         const u = message.usage, cost = (u.input_tokens * 4 + u.output_tokens * 20) / 1e6;
         status.textContent = `${message.stop_reason === "max_tokens" ? "Cut off at the length limit. " : ""}Cost about $${cost.toFixed(3)}`;
       } catch (err) {
-        if (err.status === 401 && !fileKey && !isRelay(claudeKeyNow())) { localStorage.removeItem("hyeon_claude_key"); keyInput.value = ""; field.value = ""; field.classList.remove("hidden"); }
-        status.textContent = prompting.signal.aborted ? "Cancelled." : err.status === 401 ? (fileKey ? "The key in key.txt did not work." : "That API key did not work. Paste it again.") : !err.status && isRelay(fileKey || localStorage.getItem("hyeon_claude_key") || "") ? "Cannot reach the relay on your PC. Check that it is on and both PCs are signed in to Tailscale." : `Could not generate: ${err.message}`;
+        if (err.status === 401 && !fileKey) { localStorage.removeItem("hyeon_claude_key"); keyInput.value = ""; field.value = ""; field.classList.remove("hidden"); }
+        status.textContent = prompting.signal.aborted ? "Cancelled." : err.status === 401 ? (fileKey ? "The key in key.txt did not work." : "That API key did not work. Paste it again.") : `Could not generate: ${err.message}`;
       } finally {
         clearInterval(timer);
         prompting = null;
@@ -3575,7 +3603,6 @@ Rules:
       } finally {
         clearInterval(timer);
         clearTimeout(timeout);
-        if (spent > 0) statusEl.textContent = [statusEl.textContent, `Claude 비용 약 $${spent.toFixed(2)}`].filter(Boolean).join(" · ");
         running = null;
         setBusy(false);
       }
@@ -4111,8 +4138,7 @@ Rules:
       grid.className = "grid grid-cols-2 gap-2";
       grid.append(field("name", "CATE 이름", start.name), field("skey", "SKEY", start.skey), field("dn", "보어 DN (mm)", start.dn), field("conn", "연결 코드", start.conn), field("weight", "무게 (kg)", start.weight));
       const note = document.createElement("p");
-      note.className = "text-[11px] text-[#6e6e73]";
-      note.textContent = (general.table?.rows?.length > 1 ? `도면 표의 ${general.table.rows.length}개 크기를 모두 넣습니다. ` : "") + (start.guessed ? "연결 코드는 도면에서 확인하지 못해 FBB 로 두었습니다. JIS 플랜지는 프로젝트 코드를 넣으세요." : "");
+      note.className = "text-[11px] text-[#d70015] empty:hidden";
       const save = document.createElement("button");
       save.type = "button";
       save.textContent = "파일 저장 (.txt)";
@@ -4128,7 +4154,7 @@ Rules:
         link.download = `${name}.txt`;
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 2000);
-        statusEl.textContent = `${name}.txt 를 저장했습니다. 도형 ${made.shapes.length}개, 크기 ${made.sizes.length}개, PARAM ${made.params.length}개.` + (made.warnings.length ? ` 확인: ${made.warnings.join(" / ")}` : "") + " 아직 Marine 에서 돌려 본 것은 아닙니다.";
+        statusEl.textContent = made.warnings.length ? `확인: ${made.warnings.join(" / ")}` : "";
       });
       catePanel.replaceChildren(grid, note, save);
       catePanel.classList.remove("hidden");
@@ -6003,7 +6029,6 @@ Rules:
       if (rootDir) {
         if ((await rootDir.queryPermission(options)) !== "granted" && (await rootDir.requestPermission(options)) !== "granted") return null;
       } else {
-        if (isRelay(keyInput.value.trim())) return null; // 중계로 쓰는 다른 PC 에는 폴더를 묻지 않습니다.
         say("D:\\CLAUDE_WEB 폴더를 고르세요. (Choose the D:\\CLAUDE_WEB folder.)");
         const picked = await window.showDirectoryPicker({ id: "hyeon-root", mode: "readwrite" });
         say("");
@@ -6019,6 +6044,7 @@ Rules:
     }
 
     async function learningFolder() {
+      if (lockedKey && !rootDir) return (learnDir = null); // 키를 암호로 여는 다른 PC 에는 폴더를 묻지 않습니다.
       const root = await openRoot((text) => (statusEl.textContent = text));
       if (!root) return (learnDir = null);
       // 이 폴더가 git 저장소가 되더라도 키는 올라가지 않게 합니다.
@@ -6253,7 +6279,7 @@ Rules:
       const list = [];
       for (const root of [meshGroup, valveGroup]) {
         root?.updateMatrixWorld(true);
-        root?.traverse((o) => { if (o.isMesh) list.push(o); });
+        root?.traverse((o) => { if (o.isMesh && !o.userData.mark) list.push(o); });
       }
       return list;
     };
@@ -6262,7 +6288,10 @@ Rules:
     function lookFrom(name) {
       const box = modelBox();
       if (box.isEmpty()) return;
-      const center = box.getCenter(new THREE.Vector3()), radius = box.getSize(new THREE.Vector3()).length() / 2;
+      const center = box.getCenter(new THREE.Vector3()), extent = box.getSize(new THREE.Vector3());
+      const radius = extent.length() * 0.65; // 화면을 꽉 채우지 않고 적당한 크기로
+      grid.scale.setScalar(Math.max(extent.x, extent.y, extent.z) / 170);
+      grid.position.y = -grid.scale.x * 0.3;
       // 정면·측면·평면은 화각을 좁혀 도면처럼 원근 없이 보입니다.
       camera.fov = name === "iso" ? 42 : 3;
       const away = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.05 / Math.min(1, camera.aspect);
@@ -6278,6 +6307,7 @@ Rules:
       viewSel.value = "iso";
       camera.fov = 42;
       camera.updateProjectionMatrix();
+      if (shapeSel.value === "general" && built) lookFrom("iso");
     });
 
     // 보는 쪽 절반을 잘라 속을 봅니다.
@@ -6445,7 +6475,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 테일스케일 중계
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 화면 정리·암호 키
   </footer>
 </body>
 </html>
