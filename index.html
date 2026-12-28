@@ -2935,6 +2935,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         "The other images are the original drawing.\n" +
         "Look part by part and area by area: (1) separate bodies on the drawing (motor box, gear housing, covers, yoke, flanges, handwheel) that the model fused into one or that are missing; " +
         "(2) parts that are much bigger, smaller or in another place than the drawing lines; (3) parts that the drawing does not have; (4) wrong shape or axis (a shape round in one view is a cylinder, dish or torus). " +
+        VALVE_FRAMES +
         "Ignore differences of a few millimetres, bolts, nuts, small holes and ribs. Keep medium detail. Connected parts touch with no gap. Do not move faces that sit on the stated dimensions below.\n" +
         "Coordinates in mm: X right in the front view, Y depth (negative = toward the viewer of the front view), Z up. size: box [x, y, z]; cylinder [diameter, bore or 0, length] along axis; cone [diameter at low end, diameter at high end, length]; dish [base diameter, 0 toward +axis or 1 toward -axis, height]; torus [outer diameter, tube diameter, 0].\n" +
         "Answer only the differences: change = the full corrected part with its index, add = missing parts, remove = indexes to delete. Empty lists if the model already matches. problems: what was wrong, short, in Korean.\n" +
@@ -2989,6 +2990,15 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         }
       }
     }
+    // ---- 자주 쓰는 종류의 부품 구성 틀: 무엇이 따로 있어야 하는지만 정하고, 크기와 위치는 도면에서 읽습니다. ----
+    const VALVE_FRAMES = "Typical build-up by type. Pick the type that matches the drawing and go through its items one by one. Each item is its own part (never fuse two items into one box); include an item only if the drawing shows it.\n" +
+      "- Globe or angle control valve with diaphragm actuator: two pipe flanges, body, bonnet flange and neck, yoke (two legs and top and bottom plates, open in the middle), stem and coupling, lower diaphragm case, rim, upper case, top cap, positioner box, regulator box, gauges.\n" +
+      "- Electric control valve, 2-way or 3-way: pipe flanges (3-way has a third flange, usually below), body, bonnet, mounting flange, yoke pillars or rods, stem, thrust tube, gear housing, motor box (sticks out to one side, its own height and depth), top cover, terminal box, handwheel (rim or disc, hub, shaft, grip).\n" +
+      "- Butterfly valve: wafer or lug body ring, lugs, neck, mounting flange, then lever, or gear box with handwheel, or actuator.\n" +
+      "- Check valve: two flanges or ferrules, body, inclined or top cover with its flange. No actuator.\n" +
+      "- Ball or sanitary valve: two end ferrules or flanges, centre body, stem neck, then lever handle or actuator.\n" +
+      "- Gate or manual globe valve: flanges, body, bonnet, yoke, stem, handwheel.\n" +
+      "- Pneumatic piston actuator (rack and pinion or scotch yoke): horizontal cylinder or box body, one end cap at each end, shaft boss, top indicator, positioner or switch box.\n";
     function lineRequest(marked, hint, learnedText, words) {
       const object = (properties) => ({ type: "object", properties, required: Object.keys(properties) });
       const list = (items) => ({ type: "array", items }), text = { type: "string" }, number = { type: "number" };
@@ -3024,6 +3034,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         "tilt: 0 except for inclined parts (Y-type angle valve bonnet and actuator); then rect is the part as if it stood upright around its real centre (width = diameter, height = length) and tilt is degrees, positive turns the top to the right.\n" +
         "Rules: main bodies, flanges with visible thickness, necks, yokes (a frame joined top and bottom, open in the middle, with a cylinder inside), actuator housings with their steps, covers and handwheels must all appear; connected parts touch. " +
         "Accuracy priority: the large items (main body, flanges, bonnet, yoke, actuator housing, handwheel, main stems and rods) decide whether the model is usable. Draw them first and take every edge of their rect carefully from the drawing lines, at the right position and size. Small accessories only need to be roughly right. Keep medium detail: leave out bolts, nuts, minor holes and ribs, and also thin strips, scale or indicator plates, small brackets, levers, tubing and anything smaller than about 1/25 of the product; fill flange bores. A box-shaped housing with its end covers, lids, bands and the pieces stacked against it is ONE box, never several slabs. A rod and the boss or collar it goes into must touch with no gap, even where another part is drawn in front of them. Each small side-mounted device (positioner, regulator, gauges) is one box. Part names in Korean.\n" +
+        VALVE_FRAMES +
         "In note, say in Korean what you could not read or had to assume, including which dimensions you left out and why.\n" +
         (learnedText ? "Notes from the user about earlier drawings (follow them where they apply):\n" + learnedText + "\n" : "") +
         "The PDF text below uses page positions, not image pixels; use it only to read values." + words;
@@ -3057,6 +3068,16 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         let outline = false;
         const bare = found && (await shapeSheet([region[0] + found[0] / whole.zoom, region[1] + found[1] / whole.zoom, region[0] + found[2] / whole.zoom, region[1] + found[3] / whole.zoom]).catch(() => null));
         if (bare) { images.push(bare.sheet); outline = true; }
+        // 뷰 하나하나를 따로 크게 잘라 보냅니다. 깊이는 두 뷰를 높이로 맞춰 정하게 합니다.
+        const crops = [];
+        if (found) for (const view of findViews(whole.sheet).slice(0, 2)) {
+          if (!view) continue;
+          const [x, y] = region, pad = 0.03 * Math.max(view[2] - view[0], view[3] - view[1]);
+          crops.push((await regionSheet([x + Math.max(0, view[0] - pad) / whole.zoom, y + Math.max(0, view[1] - pad) / whole.zoom,
+            x + Math.min(whole.sheet.width, view[2] + pad) / whole.zoom, y + Math.min(whole.sheet.height, view[3] + pad) / whole.zoom], true)).sheet);
+        }
+        const viewText = crops.length === 2 ? "Two of the images are the two views cut out one by one and enlarged (first the one the program takes as the front view, then the other). Read them one view at a time: list the bodies you see in the front view, then find each body again in the other view at the same height (Z) and take its depth and its shape there. A body seen in both views must have the same height in both, and a body that sticks out only in the other view (motor, handwheel, positioner) must be added with its real depth.\n" : "";
+        if (crops.length === 2) images.push(...crops);
         if (picked) images.push(preview); // 선택 밖의 표나 주석도 볼 수 있게
         const object = (properties) => ({ type: "object", properties, required: Object.keys(properties) });
         const list = (items) => ({ type: "array", items }), text = { type: "string" }, number = { type: "number" };
@@ -3069,11 +3090,11 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           note: text
         });
         const hint = document.getElementById("sizeHint").value.trim();
-        const learnedText = dir ? await learned(dir).catch(() => "") : "";
+        const learnedText = (dir ? await learned(dir).catch(() => "") : "") + (await exampleText(dir).catch(() => ""));
         const prompt = "You read a mechanical equipment drawing (often a catalogue page) and build a 3D model of it for a marine CAD catalogue (AVEVA Marine), so shape, part positions and stated dimensions matter.\n" +
           "Image 1 is the area the user selected: model exactly the product drawn there." + (zoomed ? " Image 2 is the drawing views of that selection, enlarged." : "") +
           (outline ? " One image shows the same views with dimension, extension and centre lines removed using the PDF's vector data: take the shape outline from it and the dimensions from the original." : "") +
-          (picked ? " The last image is the whole page; use it only for tables, labels and notes that belong to that product." : "") + "\n" +
+          (picked ? " The last image is the whole page; use it only for tables, labels and notes that belong to that product." : "") + "\n" + viewText +
           "Steps:\n1. Identify the equipment type and what each view shows.\n" +
           "2. List every dimension written on the drawing or in its table, in mm. " + (hint ? `Use the table row for size "${hint}". ` : "If the table has several sizes, use the first data row. ") +
           "Copy written values exactly; never estimate a value that is written. Say which row in size_used.\n" +
@@ -3090,6 +3111,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           "Accuracy priority: the large items (main body, flanges, bonnet, yoke, actuator housing, handwheel, main stems and rods) decide whether the model is usable. Draw them first and take every edge of their rect carefully from the drawing lines, at the right position and size. Small accessories only need to be roughly right. Connected parts touch with no gap. Keep medium detail: leave out bolts, nuts, minor holes, ribs, thin strips, indicator plates, small brackets and tubing. A housing with its covers and bands is one box, never several slabs. Each small side-mounted device (positioner, regulator, gauges) is one box. Part names in Korean.\n" +
           "Use every view: a shape that is round in one view is a cylinder, dish or torus even if another view shows a rectangle. A pneumatic diaphragm actuator is a wide flat cylinder with a joint rim (a slightly larger thin cylinder). " +
           "A rack-and-pinion or scotch-yoke actuator is a horizontal body with end caps along one axis and a shaft boss. A pipe flange is a thin wide cylinder; a tri-clamp end is a thin ferrule disc.\n" +
+          VALVE_FRAMES +
           "4. For each written dimension that the shape can show (not bolt holes or counts), add a check: the axis and the two model coordinates it spans, with part faces or centres exactly on both.\n" +
           "In note, say in Korean what you could not read or had to assume.\n" +
           (learnedText ? "Notes from the user about earlier drawings (follow them where they apply):\n" + learnedText + "\n" : "") +
@@ -3098,7 +3120,8 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
         // 치수선이 있는 벡터 도면은 치수선 기준으로 읽고, 그림뿐인 도면은 위의 방식으로 읽습니다.
         const marked = await markedSheet(region).catch((err) => (console.warn(err), null));
         const byLines = marked && lineRequest(marked, hint, learnedText, await pageText(region));
-        const ask = byLines ? [marked.sheet, images[0], ...(picked ? [preview] : [])] : images;
+        const extra = crops.length === 2 ? crops : [];
+        const ask = byLines ? [marked.sheet, images[0], ...(picked ? [preview] : []), ...extra] : images;
         const read = async (request) => {
           const answer = await askClaude(key, request, byLines ? byLines.schema : schema, ask, running.signal).catch((err) => { cost += err.cost || 0; throw err; });
           cost += answer.cost;
@@ -3113,7 +3136,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           if (byLines) check.unchecked = check.unchecked.filter((letter) => !check.failed.some((f) => f.letter === letter));
           return { data, parts, checks, check, toPx: read.toPx };
         };
-        const first = byLines ? byLines.prompt : prompt;
+        const first = byLines ? byLines.prompt + (viewText ? "\n" + viewText + "The pixel positions you answer are still those of Image 1." : "") : prompt;
         let best = await read(first);
         if (best.check.failed.length) { // 치수가 안 맞으면 한 번 더 고치게 합니다.
           stage = "치수 맞추는 중";
@@ -3132,7 +3155,7 @@ const faint = [arrow(i, j, 1, true) || arrow(i + 8, j, 1, true) || arrow(i - 8, 
           const onDrawing = !!(byLines && best.toPx);
           const overlay = overlayViews(best.parts, onDrawing ? marked.sheet : null, best.toPx);
           const request = reviewRequest(best.parts, best.data, best.checks, onDrawing);
-          const answer = await askClaude(key, request.prompt, request.schema, [overlay, images[0], ...(picked ? [preview] : [])], running.signal)
+          const answer = await askClaude(key, request.prompt, request.schema, [overlay, images[0], ...(picked ? [preview] : []), ...extra], running.signal)
             .catch((err) => { cost += err.cost || 0; throw err; });
           cost += answer.cost;
           const fixed = applyReview(best.parts, answer.data, best.data, best.checks);
@@ -4311,6 +4334,7 @@ Rules:
       showGeneralFields();
       if (refill) fillPartBox();
       if (sub) placeSub();
+      saveExample();
       if (learnDir && record?.data) { // 고친 내용도 학습 기록에 덧붙입니다 (목록에서 고칠 때와 같음).
         record.data.edited = hierarchyOf("general").parts;
         saveRecord(learnDir).catch((err) => console.warn(err));
@@ -6271,22 +6295,39 @@ Rules:
       return learnDir;
     }
     const readText = async (dir, name) => (await (await dir.getFileHandle(name)).getFile()).text();
-    // 메모와, 사용자가 치수를 직접 고친 최근 기록 3개
-    async function learned(dir) {
-      const fixes = [];
+    // ---- 직접 고친 모델은 다음 해석의 본보기가 됩니다. 이 브라우저에 두고, 폴더가 있으면 기록의 것도 씁니다. ----
+    const storedExamples = () => { try { return JSON.parse(localStorage.getItem("hyeon_examples")) || []; } catch { return []; } };
+    function saveExample() {
+      if (!general?.parts.length || !sourceFile) return;
+      const one = { drawing: sourceFile.name, page: pdfDoc ? Number(pageSelect.value) : 1, equipment: general.equipment || "", at: Date.now(), parts: general.parts };
+      const rest = storedExamples().filter((e) => e.drawing !== one.drawing || e.page !== one.page);
+      try { localStorage.setItem("hyeon_examples", JSON.stringify([one, ...rest].slice(0, 8))); } catch (err) { console.warn(err); }
+    }
+    async function exampleText(dir) {
+      const found = storedExamples();
       try {
         const records = await dir.getDirectoryHandle("records"), names = [];
         for await (const [name] of records.entries()) if (name.endsWith(".json")) names.push(name);
         for (const name of names.sort().reverse()) {
-          if (fixes.length >= 3) break;
           const old = JSON.parse(await readText(records, name));
-          if (old.edited) fixes.push(JSON.stringify({ drawing: old.drawing, before: old.parts, after: old.edited }).slice(0, 4000));
+          if (old.edited && old.kind === "general" && !found.some((e) => e.drawing === old.drawing && e.page === old.page)) found.push({ ...old, parts: old.edited });
+          if (found.length >= 8) break;
         }
       } catch {}
+      // 같은 도면이 먼저, 그다음은 최근 것. 세 개까지만 보냅니다.
+      const same = (e) => e.drawing === sourceFile?.name && e.page === (pdfDoc ? Number(pageSelect.value) : 1);
+      const round = (v) => Math.round(v * 10) / 10;
+      const rows = found.sort((a, b) => same(b) - same(a)).slice(0, 3).map((e) => JSON.stringify({ drawing: e.drawing, same_drawing: same(e), equipment: e.equipment,
+        parts: (e.parts || []).slice(0, 40).map((p) => [p.name, p.type, p.axis, (p.center || []).map(round), (p.size || []).map(round)]) }).slice(0, 4000));
+      return rows.length ? "\nModels the user corrected by hand, as [name, type, axis, center mm, size mm] per part. They show how the user wants valves split into parts, named and detailed. Follow that. " +
+        "Take numbers from them only when same_drawing is true; otherwise every size and position comes from the drawing you are reading now.\n" + rows.join("\n") : "";
+    }
+    // 메모
+    async function learned(dir) {
       const notes = (await readText(dir, "notes.txt")).slice(0, 4000);
       let catalog = "";
       try { catalog = "\n" + (await readText(dir, "catalog-notes.txt")).slice(0, 8000); } catch {} // 업로드 파일이 넣어 주는 카탈로그별 메모
-      return notes + catalog + (fixes.length ? "\nDimensions the user corrected by hand:\n" + fixes.join("\n") : "");
+      return notes + catalog;
     }
     const saveRecord = async (dir) => writeFile(await dir.getDirectoryHandle("records", { create: true }), `${record.stamp}.json`, JSON.stringify(record.data, null, 2));
     // 해석 결과(부품 목록과 화면 그림)를 남깁니다. 실패해도 해석 결과에는 영향이 없습니다.
@@ -6305,6 +6346,7 @@ Rules:
     // 치수 칸을 고치면 그 내용을 같은 기록에 덧붙입니다.
     for (const id of ["generalFields", "hingeFields", "valveFields"]) document.getElementById(id).addEventListener("change", () => {
       const kind = currentKind();
+      if (kind === "general") saveExample();
       if (!learnDir || !record?.data || !kind) return;
       record.data.edited = hierarchyOf(kind).parts;
       saveRecord(learnDir).catch((err) => console.warn(err));
@@ -6333,6 +6375,7 @@ Rules:
 
     document.getElementById("libSaveBtn").addEventListener("click", () => {
       closePart(); // 미리보기 그림에 선택 표시가 들어가지 않게
+      if (currentKind() === "general") saveExample(); // 저장하는 모델은 맞다고 본 것입니다.
       libList.classList.add("hidden");
       const kind = currentKind();
       libStatus.textContent = kind ? "" : "저장할 형상이 없습니다.";
@@ -6694,7 +6737,7 @@ Rules:
     })();
   </script>
   <footer class="shrink-0 border-t border-black/10 bg-[#fafafa] py-5 text-center text-xs text-[#6e6e73]">
-    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 도면 대조
+    Hyeon Workspace · 2D 도면(PDF/이미지) 기반 3D View · Browser Three.js / PDF.js + AI (Ollama 또는 Claude) · 버전 12-28 뷰별 읽기·본보기
   </footer>
 </body>
 </html>
